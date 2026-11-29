@@ -239,7 +239,7 @@ export function makeWrites(d: WriteDeps) {
       const key = await payoutKey(i.key);
       const payees = (await d.pc.readContract({ address: w, abi: jobWalletAbi, functionName: "approvedPayees" })) as Address[];
       const expiry = BigInt(Math.floor(Date.now() / 1000 + i.ttlHours * 3600));
-      const plan = { action: "JobWallet.grantSession", jobWallet: w, key, perTxCap: i.perTxCap, totalCap: i.totalCap, expires: new Date(Number(expiry) * 1000).toISOString(), payees };
+      const plan = { action: "JobWallet.grantSession", jobWallet: w, payoutAgentAddress: key, perTxCap: i.perTxCap, totalCap: i.totalCap, expires: new Date(Number(expiry) * 1000).toISOString(), payees };
       return strip(await write({ address: w, abi: jobWalletAbi as unknown as Abi, functionName: "grantSession", args: [key, expiry, units(i.perTxCap), units(i.totalCap), payees] }, i, plan));
     },
 
@@ -247,7 +247,7 @@ export function makeWrites(d: WriteDeps) {
       await guard();
       const w = getAddress(i.jobWallet);
       const key = await payoutKey(i.key);
-      return strip(await write({ address: w, abi: jobWalletAbi as unknown as Abi, functionName: "revokeSession", args: [key] }, i, { action: "JobWallet.revokeSession", jobWallet: w, key }));
+      return strip(await write({ address: w, abi: jobWalletAbi as unknown as Abi, functionName: "revokeSession", args: [key] }, i, { action: "JobWallet.revokeSession", jobWallet: w, payoutAgentAddress: key }));
     },
 
     async run_payout_agent(i) {

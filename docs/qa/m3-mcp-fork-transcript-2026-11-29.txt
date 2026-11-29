@@ -156,7 +156,7 @@ tools: autorail_status, list_agents, list_invoices, get_invoice, get_audit, get_
   "plan": {
     "action": "JobWallet.grantSession",
     "jobWallet": "0xE66DFe8713976eBa18782dfa571e63d35f6640D0",
-    "key": "0xf6D2c420C783F3e8c4cF26B50De564cB9dB25614",
+    "payoutAgentAddress": "0xf6D2c420C783F3e8c4cF26B50De564cB9dB25614",
     "perTxCap": "0.03",
     "totalCap": "0.07",
     "expires": "2026-11-29T18:37:42.000Z",
