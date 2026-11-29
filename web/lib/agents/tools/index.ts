@@ -1,4 +1,5 @@
 import "server-only";
+import { agentSubmitBlocked } from "../config";
 import { getAddress, isAddress, keccak256, parseUnits, formatUnits, toHex, type Address, type Hex } from "viem";
 import { z } from "zod";
 import { jobWalletAbi } from "@/lib/autorail/generated/abis";
@@ -129,7 +130,7 @@ const tools: AgentTool[] = [
       if (amount <= 0n || amount > PAY_SANITY_MAX) return { error: "amount must be > 0 and ≤ 1 tUSD8" };
       const memo = (/^0x[0-9a-fA-F]{64}$/.test(input.memo) ? input.memo : keccak256(toHex(input.memo))) as Hex;
       const [r] = await runPayout(getAddress(run.jobWallet!), [{ payee: getAddress(input.payee), amount, memo, note: input.reason }], `agent:${run.id}:${toolCallId}`, {
-        submitBlocked: process.env.AGENT_SUBMIT_BLOCKED !== "false",
+        submitBlocked: agentSubmitBlocked(),
       });
       if (r.status === "paid") return { status: "paid", payee: r.payee, payeeLabel: r.payeeLabel, amount: input.amount, txHash: r.hash, explorer: r.hash ? explorerTxUrl(r.hash) : undefined };
       if (r.status === "pending") return { status: "pending", txHash: r.hash, note: r.note };

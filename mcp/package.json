@@ -1,0 +1,24 @@
+{
+  "name": "@autorail/mcp",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Autorail MCP server (stdio): read tools proxied to the remote read-only server, write tools signed locally with the vendor's key.",
+  "type": "module",
+  "bin": { "autorail-mcp": "src/index.ts" },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "tsx": "^4.23.15",
+    "viem": "^2.58.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.1"
+  }
+}

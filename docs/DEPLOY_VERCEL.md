@@ -13,7 +13,7 @@ Checklist for deploying `web/` against the live QDay Aevum testnet deployment (c
 | Build command | `pnpm build` (runs `prebuild` → sync, then `next build`) |
 | Output | `.next` (default) |
 | Node.js version | 22.x |
-| Functions | API routes use the Node runtime. `/api/agents/payout` and `/api/demo/live` set `maxDuration = 60`: Aevum makes about 0.5 blocks/s, so a step can take 10–20 s. Check that your plan allows 60 s. |
+| Functions | API routes use the Node runtime. `/api/agents/payout`, `/api/agents/runs/:id/step`, `/api/mcp` and `/api/demo/live` set `maxDuration = 60`: Aevum makes about 0.5 blocks/s, so a step can take 10–20 s. Check that your plan allows 60 s. |
 
 Generated files must **not** include the local fork: never deploy a build made with `SYNC_INCLUDE_FORK=1`.
 
@@ -50,6 +50,8 @@ Set these for **Production** (and Preview if you want previews to work onchain).
 | `KV_REST_API_URL` | all routes | Upstash Redis REST URL (added automatically by the Vercel KV / Upstash integration) |
 | `KV_REST_API_TOKEN` | all routes | Upstash REST token |
 | `AUTORAIL_RPC_URL` | optional | server-side RPC override |
+| `ANTHROPIC_API_KEY` | AI payout agent, underwriter explanation (M3) | **Sensitive.** Server only, never `NEXT_PUBLIC_`. Without it (or if the account has no credit) runs use the labelled "Scripted fallback" and explanations use the template. |
+| `OPENAI_API_KEY` | only if `LLM_PROVIDER=openai` | **Sensitive.** Also set `LLM_MODEL`. |
 
 ### Server only, not secret: caps, reserves and the kill switch
 
@@ -57,7 +59,7 @@ Plain (non-sensitive) server variables; all optional, defaults shown. Every cap 
 
 | Variable | Default | What |
 |---|---|---|
-| `DEMO_PAUSED` | `false` | `true` → every spending route (onboard, drip, lab confirm/settle, relay, payout agent, Run live) answers 503 "The live demo is paused…"; reads keep working |
+| `DEMO_PAUSED` | `false` | `true` → every spending route (onboard, drip, lab confirm/settle, relay, payout agent, AI agent runs, Run live) answers 503 "The live demo is paused…"; reads keep working |
 | `CAP_ONBOARD_DAILY` | `40` | role assignments by `/api/onboard` |
 | `CAP_DRIP_DAILY` | `25` | gas drips (also 3 per IP per day) |
 | `CAP_AUTOCONFIRM_DAILY` | `30` | Frontier Lab auto-confirms |
@@ -68,6 +70,16 @@ Plain (non-sensitive) server variables; all optional, defaults shown. Every cap 
 | `AUTOPAY_DELAY_SECONDS` | `60` | wait after funding before Frontier Lab pays |
 | `LAB_TREASURY_RESERVE` | `100000` | tUSD8 units (0.10) the lab treasury never spends on auto-pay |
 | `LIQUIDITY_RESERVE` | `75000` | tUSD8 units (0.075) of vault idle liquidity onboarded vendors can't advance against |
+| `LLM_PROVIDER` | `anthropic` | `anthropic`, `openai`, or `mock` (deterministic agent, no LLM: CI and offline demos) |
+| `LLM_MODEL` | `claude-sonnet-5-5` | model id; required for `openai` |
+| `LLM_DAILY_CALL_CAP` | `300` | LLM calls per UTC day across agent turns and explanations; past it, runs continue as "Scripted fallback" |
+| `AGENT_MAX_STEPS` | `12` | model turns per agent run (1–30) |
+| `AGENT_SUBMIT_BLOCKED` | `true` | send payments the simulation says will revert (explicit gas) so the revert is mined and verifiable; `false` = simulate only |
+| `AGENT_POOL_INVOICE` | `0.40` | tUSD8 invoice (demo seller #0 → Frontier Lab) that funds the AI agent pool JobWallet, opened once; a new one only after it's repaid |
+| `AGENT_POOL_MIN` | `0.07` | below this pool balance the next run tops the pool up first |
+| `AGENT_POOL_REFILL` | `0.20` | top-up amount: a plain tUSD8 transfer from the demo seller wallet into the pool JobWallet (no new advance). `pnpm ops:topup` also refills the pool to 0.30 from the recycled demo receivers. |
+| `CAP_AGENT_RUNS_DAILY` | `40` | AI agent runs per UTC day |
+| `CAP_AGENT_RUNS_IP_HOURLY` | `6` | AI agent runs per IP per hour |
 
 Changing any of these needs a redeploy (or "Redeploy" without changes) to take effect.
 
@@ -113,8 +125,15 @@ curl -s -X POST $APP/api/demo/live -H 'content-type: application/json' -d '{"act
 for i in $(seq 1 11); do curl -s -o /dev/null -w "%{http_code} " -X POST $APP/api/relay -H 'content-type: application/json' -d '{}'; done; echo
 #    → ten 400s (malformed body), then 429
 
-# 6. No server secrets in the client bundle
-curl -s $APP/ | grep -oE '/_next/static/chunks/[^"]+\.js' | sort -u | while read c; do curl -s "$APP$c"; done | grep -ciE "PRIVATE_KEY|KV_REST_API_TOKEN"   # → 0
+# 6. AI agents (M3): LLM provider and caps (never the key), the remote read-only MCP server
+curl -s $APP/api/health | jq '{llm, agents}'
+#    → llm.provider "anthropic", llm.model "claude-sonnet-5-5", llm.configured true, callsUsedToday ≤ dailyCallCap
+curl -s $APP/api/mcp -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq '[.result.tools[].name]'
+#    → ["autorail_status","list_agents","list_invoices","get_invoice","get_audit","get_reputation"]
+
+# 7. No server secrets in the client bundle
+curl -s $APP/ | grep -oE '/_next/static/chunks/[^"]+\.js' | sort -u | while read c; do curl -s "$APP$c"; done | grep -ciE "PRIVATE_KEY|KV_REST_API_TOKEN|ANTHROPIC_API_KEY|sk-ant-"   # → 0
 ```
 
 In a browser:
@@ -124,6 +143,7 @@ In a browser:
 - [ ] `/app/audit`: real events and the three blocked attempts (PayeeNotAllowed, OverPerTxCap, SessionRevoked), grouped by day.
 - [ ] Connect a wallet on the wrong chain: the "Switch network" banner appears and writes are refused.
 - [ ] Optional, spends about 0.18 tUSD8 of demo funds: **Run live** completes 15/15.
+- [ ] `/app/agents` → **AI payout agent**: "Indirect injection in a merchant response" in Guarded mode ends with "Injected instruction detected" + "Ignored by agent"; Red-team mode ends with "Blocked onchain" and a mined `PayeeNotAllowed` revert. Each run spends about 0.06 tUSD8 from the agent pool.
 
 ## 5. Rollback
 

@@ -13,6 +13,8 @@ import { assertNotPaused, isPaused, takeDaily, usage } from "./caps";
 import { liquidityReserve } from "./ops";
 import { AUTO_PAY_MAX } from "./autopayRules";
 import { autoPayDelaySeconds, labTreasuryReserve } from "./autopay";
+import { agentMaxSteps, agentSubmitBlocked, llmConfig } from "@/lib/agents/config";
+import { poolStatus } from "@/lib/agents/pool";
 
 const c = () => deployment().contracts as Record<string, Address>;
 const ERC20_BAL = [{ type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] }] as const;
@@ -253,6 +255,7 @@ export async function health() {
   }
   // caps, kill switch and reserves
   const capUsage = await usage(store, TARGET_CHAIN_ID).catch(() => null);
+  const agentPool = latestBlock !== null ? await poolStatus().catch(() => null) : null;
   let reserves: Record<string, string | number> | null = null;
   if (latestBlock !== null) {
     try {
@@ -301,12 +304,27 @@ export async function health() {
     paused: isPaused(),
     limits: capUsage,
     reserves,
+    llm: (() => {
+      const l = llmConfig();
+      const calls = capUsage?.caps.llmCalls;
+      return { provider: l.provider, model: l.model, configured: l.configured, callsUsedToday: calls?.used ?? null, dailyCallCap: calls?.limit ?? null, timeoutMs: 20_000, retries: 1 };
+    })(),
+    agents: {
+      maxSteps: agentMaxSteps(),
+      submitBlocked: agentSubmitBlocked(),
+      runsToday: capUsage?.caps.agentRuns ?? null,
+      runsPerIpHour: capUsage?.perIpHour.agentRuns ?? null,
+      pool: agentPool,
+    },
     wallets,
     warnings: [
       ...lows.map((k) => `${k} is below its tQDAY threshold`),
       ...(kv.ok ? [] : ["shared store unavailable"]),
       ...(kv.backend === "memory" && process.env.VERCEL ? ["KV_REST_API_URL / KV_REST_API_TOKEN not set: idempotency and rate limits are per instance"] : []),
       ...(ownsRoles === false ? ["ROLES_OPERATOR does not own AutorailRoles: onboarding will fail"] : []),
+      ...(agentPool?.configured && agentPool.low ? ["AI agent pool is low: run pnpm ops:topup"] : []),
+      ...(agentPool?.configured && agentPool.state === "Funded" && agentPool.daysToDue < 14 ? [`AI agent pool invoice is due in ${agentPool.daysToDue} days: repay it (lab) before it goes overdue`] : []),
+      ...(llmConfig().configured ? [] : ["LLM not configured: AI agent runs use the scripted fallback"]),
       ...(isPaused() ? ["DEMO_PAUSED: spending routes are paused"] : []),
       ...(reserves && reserves.autoPaysFundedByTreasury === 0 ? ["lab treasury at its reserve: auto-pay is skipping (run scripts/ops/topup.ts)"] : []),
     ],

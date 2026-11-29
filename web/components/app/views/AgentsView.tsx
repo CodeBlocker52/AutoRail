@@ -6,6 +6,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Skeleton, SkeletonRows } from "@/components/ui/Skeleton";
 import { AgentCard } from "@/components/autorail/AgentCard";
 import { DemoRunner } from "@/components/autorail/DemoRunner";
+import { AiAgentCard } from "@/components/autorail/AiAgentCard";
 import { EventLog } from "@/components/autorail/EventLog";
 
 const ORDER: AgentRole[] = ["seller", "buyer", "underwriter", "payout", "merchant"];
@@ -43,7 +44,10 @@ export function AgentsView() {
           : ORDER.map((role) => <AgentCard key={role} role={role} agent={agents?.find((a) => a.role === role)} now={now} />)}
       </section>
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-        <DemoRunner />
+        <div className="min-w-0 space-y-6">
+          <AiAgentCard />
+          <DemoRunner />
+        </div>
         <Card className="xl:sticky xl:top-24 xl:self-start">
           <CardHeader
             title="Live event log"

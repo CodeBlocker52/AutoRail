@@ -10,7 +10,8 @@ const PRICES: Record<string, { in: number; out: number; cw: number; cr: number }
   "claude-opus-5-5": { in: 4, out: 20, cw: 5, cr: 0.2 },
   "claude-haiku-5-5": { in: 0.1, out: 0.5, cw: 0.125, cr: 0.01 },
 };
-export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
+import { DEFAULT_ANTHROPIC_MODEL } from "../config";
+export { DEFAULT_ANTHROPIC_MODEL };
 
 let client: Anthropic | null = null;
 function getClient() {

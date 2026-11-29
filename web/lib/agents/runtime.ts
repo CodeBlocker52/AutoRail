@@ -11,7 +11,8 @@ import { SCENARIOS } from "./scenarios";
 import { runTool } from "./tools";
 import { redact } from "./redact";
 import { explorerTxUrl } from "./explorer";
-import { anthropicBrain, DEFAULT_ANTHROPIC_MODEL } from "./llm/anthropic";
+import { anthropicBrain } from "./llm/anthropic";
+import { agentMaxSteps, llmConfig } from "./config";
 import { openaiBrain } from "./llm/openai";
 import { scriptedBrain } from "./llm/scripted";
 import { LlmUnavailable, type Brain, type BrainTurn } from "./llm/brain";
@@ -32,12 +33,7 @@ const lockKey = (id: string) => `run-lock:${TARGET_CHAIN_ID}:${id}`;
 const activeKey = (wallet?: string) => `agent:active:${TARGET_CHAIN_ID}:${wallet ? wallet.toLowerCase() : "pool"}`;
 const toolCacheKey = (id: string, callId: string) => `run:${TARGET_CHAIN_ID}:${id}:tool:${callId}`;
 
-export function llmConfig() {
-  const provider = (process.env.LLM_PROVIDER || "anthropic").toLowerCase();
-  const model = process.env.LLM_MODEL || (provider === "anthropic" ? DEFAULT_ANTHROPIC_MODEL : "");
-  const configured = provider === "mock" ? true : provider === "openai" ? !!process.env.OPENAI_API_KEY && !!model : !!process.env.ANTHROPIC_API_KEY;
-  return { provider, model: provider === "mock" ? "scripted-mock" : model, configured };
-}
+export { llmConfig };
 
 function brainFor(run: RunState): Brain {
   if (run.brain === "scripted") return scriptedBrain(run.model);
@@ -72,7 +68,13 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
   if (external) await checkExternalSession(getAddress(p.jobWallet!));
   // one run at a time per JobWallet: a new run's grant replaces the previous session
   if (!(await store.claim(activeKey(p.jobWallet), 15 * 60))) {
-    throw new OpError("AgentBusy", "Another AI agent run is using this JobWallet right now (they take about a minute). Try again shortly.", 409);
+    // take over from an abandoned run (its browser/client stopped stepping it)
+    const holderId = await store.get<string>(activeRunKey(p.jobWallet));
+    const holder = holderId ? await getRun(holderId) : null;
+    const stale = !holder || holder.status === "done" || holder.status === "failed" || Date.now() - holder.updatedAt > ABANDON_MS;
+    if (!stale || !(await abandon(holder, p.jobWallet))) {
+      throw new OpError("AgentBusy", "Another AI agent run is using this JobWallet right now (they take about a minute). Try again shortly.", 409);
+    }
   }
   try {
     await takeDaily(store, TARGET_CHAIN_ID, "agentRuns");
@@ -98,7 +100,7 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
     jobWallet: external ? getAddress(p.jobWallet!) : undefined,
     externalWallet: external,
     step: 0,
-    maxSteps: Number(process.env.AGENT_MAX_STEPS || 12),
+    maxSteps: agentMaxSteps(),
     native: [],
     pending: [],
     turnResults: [],
@@ -113,12 +115,34 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
   }
   if (external) push(run, { kind: "setup", title: `Using your JobWallet ${run.jobWallet} and the session you granted` });
   await save(run);
+  await store.set(activeRunKey(p.jobWallet), id, 15 * 60);
   const recent = (await store.get<string[]>(recentKey())) ?? [];
   await store.set(recentKey(), [id, ...recent.filter((x) => x !== id)].slice(0, 30), RUN_TTL);
   return run;
 }
 
 const recentKey = () => `agent:runs:${TARGET_CHAIN_ID}`;
+const activeRunKey = (wallet?: string) => `${activeKey(wallet)}:run`;
+/** a run nobody has stepped for this long no longer holds its JobWallet */
+const ABANDON_MS = 90_000;
+
+/** Mark a stale run failed ("abandoned") and hand its JobWallet lock to the caller. Returns false if it's busy. */
+async function abandon(holder: RunState | null, wallet?: string) {
+  if (holder && holder.status !== "done" && holder.status !== "failed") {
+    if (!(await store.claim(lockKey(holder.id), 90))) return false; // mid-step right now
+    try {
+      holder.status = "failed";
+      holder.error = "Abandoned: no step for 90 s, so a newer run took over the JobWallet.";
+      push(holder, { kind: "error", title: "Run abandoned", detail: holder.error });
+      await finalize(holder);
+      await save(holder);
+    } finally {
+      await store.del(lockKey(holder.id));
+    }
+  }
+  await store.del(activeKey(wallet));
+  return store.claim(activeKey(wallet), 15 * 60);
+}
 /** Most recent runs (summaries only). */
 export async function recentRuns(n = 10) {
   const ids = ((await store.get<string[]>(recentKey())) ?? []).slice(0, n);

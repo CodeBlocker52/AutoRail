@@ -70,9 +70,31 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
-      - name: vitest (unit)
+      - name: vitest (unit; mock LLM only, CI never calls a real LLM)
         run: pnpm test
+        env:
+          LLM_PROVIDER: mock
       - name: mock smoke (12 demo steps)
         run: pnpm smoke
       - name: build (prebuild syncs contracts/deployments)
         run: pnpm build
+
+  mcp:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: mcp/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: vitest (guardrails; no network)
+        run: pnpm test

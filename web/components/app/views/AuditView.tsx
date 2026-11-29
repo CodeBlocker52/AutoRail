@@ -1,5 +1,8 @@
 "use client";
 import { useEffect, useId, useMemo, useState } from "react";
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
+import { Bot } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type { ActivityEvent, ActivityType } from "@/lib/autorail/types";
 import {
@@ -60,6 +63,17 @@ export function AuditView() {
     [invoice, agent, group],
   );
   const { data: events, isLoading } = useActivity(filter);
+  // payments made by AI agent runs link to their trace
+  const payHashes = useMemo(() => [...new Set((events ?? []).filter((e) => e.type.startsWith("payment.") && /^0x[0-9a-fA-F]{64}$/.test(e.txHash)).map((e) => e.txHash.toLowerCase()))].slice(0, 100), [events]);
+  const { data: agentRuns } = useQuery({
+    queryKey: ["agent-runs-by-tx", payHashes.join(",")],
+    enabled: payHashes.length > 0,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const r = await fetch(`/api/agents/runs/by-tx?hashes=${payHashes.join(",")}`);
+      return r.ok ? ((await r.json()) as { runs: Record<string, string> }).runs : {};
+    },
+  });
   const seller = agents?.find((a) => a.role === "seller");
   const [repAgent, setRepAgent] = useState<string>("");
   useEffect(() => {
@@ -144,6 +158,7 @@ export function AuditView() {
                 <ol className="relative">
                   {list.map((e) => {
                     const blocked = e.status === "blocked";
+                    const agentRun = e.type.startsWith("payment.") ? agentRuns?.[e.txHash.toLowerCase()] : undefined;
                     return (
                       <li
                         key={e.id}
@@ -189,6 +204,11 @@ export function AuditView() {
                         </div>
                         <div className="col-start-2 flex flex-wrap items-center gap-x-3 px-3 font-mono text-[11.5px] text-muted sm:col-start-3 sm:flex-col sm:items-end sm:gap-1 sm:px-0 sm:pt-2">
                           <TxHashLink hash={e.txHash} className={blocked ? "!text-danger" : ""} />
+                          {agentRun && (
+                            <Link href={`/app/agents/runs/${agentRun}`} className="inline-flex items-center gap-1 text-brand hover:underline" title="This payment was made by an AI agent run">
+                              <Bot className="h-3 w-3" aria-hidden /> AI run
+                            </Link>
+                          )}
                           {explorerBlock(e.block) ? (
                             <a
                               href={explorerBlock(e.block)!}
