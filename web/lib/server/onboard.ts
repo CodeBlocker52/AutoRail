@@ -13,7 +13,7 @@ import { assertNotPaused, isPaused, takeDaily, usage } from "./caps";
 import { liquidityReserve } from "./ops";
 import { AUTO_PAY_MAX } from "./autopayRules";
 import { autoPayDelaySeconds, labTreasuryReserve } from "./autopay";
-import { agentMaxSteps, agentSubmitBlocked, llmConfig } from "@/lib/agents/config";
+import { agentMaxSteps, agentSubmitBlocked, llmConfig, llmLimits } from "@/lib/agents/config";
 import { poolStatus } from "@/lib/agents/pool";
 
 const c = () => deployment().contracts as Record<string, Address>;
@@ -197,6 +197,7 @@ export async function labAutoConfirm(receivableId: Hex) {
 const WALLETS: { key: Parameters<typeof account>[0]; label: string; warnBelow: string }[] = [
   { key: "RELAYER_PRIVATE_KEY", label: "relayer", warnBelow: "0.02" },
   { key: "PAYOUT_SESSION_PRIVATE_KEY", label: "payoutAgent", warnBelow: "0.01" },
+  { key: "AGENT_POOL_SELLER_PRIVATE_KEY", label: "agentPoolSeller", warnBelow: "0.01" },
   { key: "BUYER_PRIVATE_KEY", label: "labAgent", warnBelow: "0.01" },
   { key: "ROLES_OPERATOR_PRIVATE_KEY", label: "rolesOperator", warnBelow: "0.005" },
   { key: "DRIP_PRIVATE_KEY", label: "drip", warnBelow: "0.04" },
@@ -307,7 +308,18 @@ export async function health() {
     llm: (() => {
       const l = llmConfig();
       const calls = capUsage?.caps.llmCalls;
-      return { provider: l.provider, model: l.model, configured: l.configured, callsUsedToday: calls?.used ?? null, dailyCallCap: calls?.limit ?? null, timeoutMs: 20_000, retries: 1 };
+      return {
+        provider: l.provider,
+        label: l.label,
+        model: l.model,
+        baseUrlHost: l.baseHost,
+        configured: l.configured,
+        callsUsedToday: calls?.used ?? null,
+        dailyCallCap: calls?.limit ?? null,
+        perMinute: llmLimits(),
+        timeoutMs: 20_000,
+        retries: l.provider === "openai" ? 2 : 1,
+      };
     })(),
     agents: {
       maxSteps: agentMaxSteps(),
@@ -322,6 +334,7 @@ export async function health() {
       ...(kv.ok ? [] : ["shared store unavailable"]),
       ...(kv.backend === "memory" && process.env.VERCEL ? ["KV_REST_API_URL / KV_REST_API_TOKEN not set: idempotency and rate limits are per instance"] : []),
       ...(ownsRoles === false ? ["ROLES_OPERATOR does not own AutorailRoles: onboarding will fail"] : []),
+      ...(TARGET_CHAIN_ID === AEVUM_CHAIN_ID && !account("AGENT_POOL_SELLER_PRIVATE_KEY") ? ["AGENT_POOL_SELLER_PRIVATE_KEY not set: AI agent runs can't fund their pool"] : []),
       ...(agentPool?.configured && agentPool.low ? ["AI agent pool is low: run pnpm ops:topup"] : []),
       ...(agentPool?.configured && agentPool.state === "Funded" && agentPool.daysToDue < 14 ? [`AI agent pool invoice is due in ${agentPool.daysToDue} days: repay it (lab) before it goes overdue`] : []),
       ...(llmConfig().configured ? [] : ["LLM not configured: AI agent runs use the scripted fallback"]),

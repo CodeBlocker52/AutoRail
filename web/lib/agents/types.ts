@@ -64,6 +64,8 @@ export interface RunUsage {
   cacheWriteTokens: number;
   costUsd: number | null;
   llmMs: number;
+  /** prompt size of the latest turn (throttle estimate) */
+  lastPromptTokens?: number;
 }
 
 export type RunStatus = "setup" | "running" | "done" | "failed";
@@ -97,6 +99,14 @@ export interface RunState {
   trace: TraceEvent[];
   usage: RunUsage;
   fallbackReason?: string;
+  /** why the run fell back to the scripted agent (rate_limit → "Scripted fallback (rate limit)") */
+  fallbackKind?: "rate_limit" | "unavailable" | "refusal" | "cap" | "not_configured";
+  /** provider label at creation, e.g. "Groq (OpenAI-compatible)" / "Anthropic" / "mock" */
+  provider?: string;
+  /** tool-calling failures by the model (reported separately in evals) */
+  toolFailures?: { noToolCall: number; invalidArgs: number; unknownTool: number; malformedCalls?: number };
+  /** set while the run waits for the shared LLM budget; clients step again after this time */
+  waitUntil?: number;
   summary?: string;
   error?: string;
   /** derived outcome, filled at the end */

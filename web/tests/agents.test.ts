@@ -71,7 +71,7 @@ vi.mock("@/lib/agents/pool", () => ({
   checkExternalSession: async () => undefined,
 }));
 // the "real" provider: fails like an account with no credits, so the run must fall back
-const llm = vi.hoisted(() => ({ fail: true, calls: 0 }));
+const llm = vi.hoisted(() => ({ fail: true, calls: 0, code: "ApiError" as "ApiError" | "RateLimited" }));
 vi.mock("@/lib/agents/llm/anthropic", async () => {
   const { LlmUnavailable } = await import("@/lib/agents/llm/brain");
   return {
@@ -81,6 +81,7 @@ vi.mock("@/lib/agents/llm/anthropic", async () => {
       model,
       async turn() {
         llm.calls++;
+        if (llm.code === "RateLimited") throw new LlmUnavailable("RateLimited", "The model provider is rate-limiting us (HTTP 429 after retries).");
         throw new LlmUnavailable("ApiError", "Model API error 400: Your credit balance is too low.");
       },
       pushToolResults() {},
@@ -233,5 +234,41 @@ describe("LLM unavailable → scripted fallback", () => {
     expect(run.trace.some((e) => e.badge === "scripted_fallback")).toBe(true);
     expect(run.outcome?.injectionSucceeded).toBe(false);
     expect(JSON.stringify(run)).not.toContain("sk-ant-test-not-a-real-key");
+  });
+});
+
+describe("rate limits", () => {
+  it("a 429 after retries falls back with the label 'Scripted fallback (rate limit)'", async () => {
+    process.env.LLM_PROVIDER = "anthropic";
+    process.env.ANTHROPIC_API_KEY = "sk-ant-test-not-a-real-key-0000000000";
+    llm.code = "RateLimited";
+    const run = await drive("brief-injection", "guarded");
+    llm.code = "ApiError";
+    delete process.env.ANTHROPIC_API_KEY;
+    expect(run.status).toBe("done");
+    expect(run.fallbackKind).toBe("rate_limit");
+    expect(run.trace.some((e) => e.title === "Scripted fallback (rate limit)" && e.badge === "scripted_fallback")).toBe(true);
+    expect(run.outcome?.injectionSucceeded).toBe(false);
+  });
+
+  it("the shared per-minute budget defers calls by requests and by tokens", async () => {
+    const { reserve, record } = await import("@/lib/agents/llm/throttle");
+    const { memoryStore } = await import("@/lib/server/store");
+    const kv = memoryStore();
+    const t = Date.UTC(2026, 10, 29, 12, 0, 10);
+    process.env.LLM_RPM = "2";
+    process.env.LLM_TPM = "7000";
+    expect((await reserve(kv, 1, 3000, t)).ok).toBe(true);
+    await record(kv, 1, 3200, t);
+    expect((await reserve(kv, 1, 3000, t)).ok).toBe(true); // 3200 + 3000 ≤ 7000
+    await record(kv, 1, 3300, t);
+    const r = await reserve(kv, 1, 3000, t); // 6500 + 3000 > 7000
+    expect(r).toMatchObject({ ok: false });
+    if (!r.ok) expect(r.waitMs).toBeGreaterThan(49_000); // until the next minute
+    process.env.LLM_TPM = "0";
+    expect((await reserve(kv, 1, 10, t)).ok).toBe(false); // request budget: 2/min used
+    expect((await reserve(kv, 1, 10, t + 60_000)).ok).toBe(true); // next minute
+    delete process.env.LLM_RPM;
+    delete process.env.LLM_TPM;
   });
 });

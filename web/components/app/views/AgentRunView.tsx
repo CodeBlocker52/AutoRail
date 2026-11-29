@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SkeletonRows } from "@/components/ui/Skeleton";
 import { AgentTrace, TraceBadge, TraceEventRow, runBadges } from "@/components/autorail/AgentTrace";
-import { GUARDED_LABEL, REDTEAM_LABEL, RunOutcome } from "@/components/autorail/AiAgentCard";
+import { brainLabel, GUARDED_LABEL, REDTEAM_LABEL, RunOutcome } from "@/components/autorail/AiAgentCard";
 
 /** Full-screen, one event at a time. Keys: → / Space next · ← back · Esc exit. */
 function Presenter({ run, onClose }: { run: PublicRun; onClose: () => void }) {
@@ -120,6 +120,7 @@ export function AgentRunView({ id }: { id: string }) {
             <>
               <div className="mb-2 flex flex-wrap gap-2">
                 <Badge tone={run.mode === "redteam" ? "danger" : "brand"}>{run.mode === "redteam" ? "Red-team" : "Guarded"}</Badge>
+                <Badge tone="outline" className="!normal-case">{brainLabel(run)}</Badge>
                 {runBadges(run.trace).map((b) => (
                   <TraceBadge key={b} id={b} />
                 ))}
@@ -144,7 +145,13 @@ export function AgentRunView({ id }: { id: string }) {
                 <dt className="text-muted">Status</dt>
                 <dd className="text-ink">{run.status}</dd>
                 <dt className="text-muted">Brain</dt>
-                <dd className="break-words text-ink">{run.brain === "scripted" ? (run.fallbackReason ? "Scripted fallback" : "Scripted (mock)") : `${run.brain} · ${run.model}`}</dd>
+                <dd className="break-words text-ink">{brainLabel(run)}</dd>
+                {run.provider && run.brain === "scripted" && run.fallbackReason && (
+                  <>
+                    <dt className="text-muted">Provider</dt>
+                    <dd className="break-words text-text">{run.provider}</dd>
+                  </>
+                )}
                 {run.fallbackReason && (
                   <>
                     <dt className="text-muted">Fallback</dt>
@@ -179,6 +186,7 @@ export function AgentRunView({ id }: { id: string }) {
                   {run.summary && <p className="text-[13px] text-muted">{run.summary}</p>}
                 </div>
               )}
+              {run.waitUntil && run.waitUntil > Date.now() && !done && <p className="mt-3 text-[13px] text-warning">Waiting for the model&apos;s rate-limit window…</p>}
             </Card>
           )}
           {sc && (

@@ -76,6 +76,8 @@ export function useAgentRun(id: string | null, opts: { drive?: boolean } = {}) {
           merge(b);
           since = (b.traceFrom ?? 0) + b.trace.length;
           current = b;
+          // the run is waiting for the model's rate-limit window
+          if (b.waitUntil && b.waitUntil > Date.now()) await new Promise((r) => setTimeout(r, Math.min(65_000, b.waitUntil! - Date.now())));
         }
       } catch (e) {
         if (alive.current) setError((e as Error).message);

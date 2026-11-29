@@ -3,18 +3,18 @@ import { formatUnits, getAddress, keccak256, parseAbi, parseUnits, toHex, zeroAd
 import { creditFacilityAbi, jobWalletAbi, receivableRegistryAbi } from "@/lib/autorail/generated/abis";
 import { CONFIRMATION_TYPES } from "@/lib/autorail/tokenDomain";
 import { stateName } from "@/lib/autorail/mapping";
-import { TARGET_CHAIN_ID } from "@/lib/chain/aevum";
-import { requireAccount } from "@/lib/server/env";
+import { AEVUM_CHAIN_ID, TARGET_CHAIN_ID } from "@/lib/chain/aevum";
+import { account, requireAccount } from "@/lib/server/env";
 import { deployment, publicClient, send, simulate } from "@/lib/server/chain";
 import { approvedPayees, OpError, underwrite } from "@/lib/server/ops";
 import { store } from "@/lib/server/store";
 import type { Scenario } from "./types";
 
 /**
- * The agent pool: ONE long-lived JobWallet funded by an invoice from our demo seller (#0) to our Frontier Lab buyer
- * (#1), used only by AI payout-agent runs. When it runs low it is topped up with a plain tUSD8 transfer (JobWallet
+ * The agent pool: ONE long-lived JobWallet funded by an invoice from a dedicated "Agent Pool" seller agent to our
+ * Frontier Lab buyer (#1), due in AGENT_POOL_DUE_DAYS (90), used only by AI payout-agent runs. When it runs low it is topped up with a plain tUSD8 transfer (JobWallet
  * balance is just its token balance), never with another advance, so pool usage doesn't pile up outstanding credit on
- * seller #0 or drain the vault. `pnpm ops:topup` refills it from the demo receivers (annotators, merchant), which is
+ * any vendor or drain the vault. `pnpm ops:close-agent-pool` repays it (lab → lenders first) before it's due. `pnpm ops:topup` refills it from the demo receivers (annotators, merchant), which is
  * where agent payouts land: a closed loop. A new pool invoice is only opened once the old one is repaid/closed. Every run gets its OWN fresh session on it (grantSession bumps the session
  * version and resets `spent`), with tight caps and a 1 h expiry, so a run can't touch any other job's money.
  * Setup happens one transaction per call, so each API step stays far inside Vercel's time limit.
@@ -28,6 +28,8 @@ const poolRefill = () => parseUnits(process.env.AGENT_POOL_REFILL ?? "0.20", 6);
 const ERC20 = parseAbi(["function transfer(address to, uint256 amount) returns (bool)", "function balanceOf(address) view returns (uint256)"]);
 
 interface Pool {
+  /** the seller wallet that owns the pool JobWallet (signs grants / refills) */
+  seller?: Address;
   receivableId: Hex;
   invoiceHash: Hex;
   jobWallet?: Address;
@@ -36,6 +38,27 @@ interface Pool {
 export type PoolStep = { ready: true; jobWallet: Address; receivableId: Hex } | { ready: false; title: string; txHash?: Hash };
 
 const getPool = () => store.get<Pool>(KEY());
+const dueDays = () => Math.max(7, Math.min(365, Number(process.env.AGENT_POOL_DUE_DAYS) || 90));
+
+/**
+ * The pool's seller: a DEDICATED "Agent Pool" vendor (AGENT_POOL_SELLER_PRIVATE_KEY), so pool credit never touches
+ * the demo seller #0 (Run live, judges' flows). Required on Aevum; on the local fork it may fall back to SELLER.
+ */
+export function poolSeller() {
+  const dedicated = account("AGENT_POOL_SELLER_PRIVATE_KEY");
+  if (dedicated) return dedicated;
+  if (TARGET_CHAIN_ID === AEVUM_CHAIN_ID) {
+    throw new OpError("PoolSellerMissing", "AGENT_POOL_SELLER_PRIVATE_KEY isn't configured: the AI agent pool needs its own seller on Aevum.", 503);
+  }
+  return requireAccount("SELLER_PRIVATE_KEY");
+}
+/** the key that owns an existing pool (it may predate the dedicated seller on the fork) */
+function ownerKey(pool: Pool) {
+  const candidates = [account("AGENT_POOL_SELLER_PRIVATE_KEY"), TARGET_CHAIN_ID === AEVUM_CHAIN_ID ? null : account("SELLER_PRIVATE_KEY")].filter(Boolean) as ReturnType<typeof requireAccount>[];
+  const k = pool.seller ? candidates.find((c) => c.address.toLowerCase() === pool.seller!.toLowerCase()) : candidates[0];
+  if (!k) throw new OpError("PoolSellerMissing", "The key of the agent pool's seller isn't configured.", 503);
+  return k;
+}
 
 /** For /api/health and ops:topup: where the pool is and how much it holds. */
 export async function poolStatus() {
@@ -48,14 +71,14 @@ export async function poolStatus() {
     client.readContract({ address: c().registry, abi: receivableRegistryAbi, functionName: "get", args: [pool.receivableId] }) as Promise<{ dueDate: bigint; state: number }>,
   ]);
   const daysToDue = Math.floor((Number(r.dueDate) - Date.now() / 1000) / 86_400);
-  return { configured: true as const, jobWallet: pool.jobWallet, receivableId: pool.receivableId, balance: formatUnits(balance, 6), min: formatUnits(poolMin(), 6), closed, state: stateName(r.state), daysToDue, low: balance < poolMin() };
+  return { configured: true as const, seller: pool.seller ?? null, jobWallet: pool.jobWallet, receivableId: pool.receivableId, balance: formatUnits(balance, 6), min: formatUnits(poolMin(), 6), closed, state: stateName(r.state), daysToDue, low: balance < poolMin() };
 }
 
 /** Advance the pool by at most one transaction. */
 export async function poolStep(): Promise<PoolStep> {
   const client = publicClient();
-  const seller = requireAccount("SELLER_PRIVATE_KEY");
   let pool = await getPool();
+  const seller = pool ? ownerKey(pool) : poolSeller();
   if (pool?.jobWallet) {
     const [balance, closed] = await Promise.all([
       client.readContract({ address: pool.jobWallet, abi: jobWalletAbi, functionName: "balance" }) as Promise<bigint>,
@@ -67,13 +90,13 @@ export async function poolStep(): Promise<PoolStep> {
       const have = (await client.readContract({ address: deployment().tUSD8, abi: ERC20, functionName: "balanceOf", args: [seller.address] })) as bigint;
       const amount = poolRefill();
       if (have < amount) {
-        throw new OpError("PoolLow", `The AI agent pool is low (${formatUnits(balance, 6)} tUSD8) and the demo seller can't top it up. An operator needs to run pnpm ops:topup.`, 503);
+        throw new OpError("PoolLow", `The AI agent pool is low (${formatUnits(balance, 6)} tUSD8) and its seller wallet can't top it up. An operator needs to run pnpm ops:topup.`, 503);
       }
       const call = { address: deployment().tUSD8, abi: ERC20, functionName: "transfer", args: [pool.jobWallet, amount] } as const;
       await simulate(seller, call);
       const sent = await send(seller, call);
       if (sent.status !== "success") throw new OpError("PoolRefillFailed", "Topping up the agent pool reverted.", 500, sent.hash);
-      return { ready: false, title: `Agent pool topped up: ${formatUnits(amount, 6)} tUSD8 transferred from the demo seller (no new advance)`, txHash: sent.hash };
+      return { ready: false, title: `Agent pool topped up: ${formatUnits(amount, 6)} tUSD8 transferred from the pool seller wallet (no new advance)`, txHash: sent.hash };
     }
     pool = null; // repaid / closed: open a new pool invoice
   }
@@ -83,14 +106,14 @@ export async function poolStep(): Promise<PoolStep> {
       address: c().registry,
       abi: receivableRegistryAbi,
       functionName: "create",
-      args: [invoiceHash, BigInt(deployment().agents["frontier-lab"]), poolInvoice(), BigInt(Math.floor(Date.now() / 1000) + 60 * 86_400)],
+      args: [invoiceHash, BigInt(deployment().agents["frontier-lab"]), poolInvoice(), BigInt(Math.floor(Date.now() / 1000) + dueDays() * 86_400)],
     } as const;
     await simulate(seller, call);
     const sent = await send(seller, call);
     if (sent.status !== "success") throw new OpError(sent.errorName ?? "Reverted", "Creating the agent-pool invoice reverted.", 500, sent.hash);
     const receivableId = (await client.readContract({ address: c().registry, abi: receivableRegistryAbi, functionName: "computeId", args: [seller.address, invoiceHash] })) as Hex;
-    await store.set(KEY(), { receivableId, invoiceHash, createdAt: Date.now() } satisfies Pool);
-    return { ready: false, title: `Agent pool: invoice ${formatUnits(poolInvoice(), 6)} tUSD8 created (demo seller → Frontier Lab)`, txHash: sent.hash };
+    await store.set(KEY(), { seller: seller.address, receivableId, invoiceHash, createdAt: Date.now() } satisfies Pool);
+    return { ready: false, title: `Agent pool: invoice ${formatUnits(poolInvoice(), 6)} tUSD8 created (Agent Pool seller → Frontier Lab, due in ${dueDays()} days)`, txHash: sent.hash };
   }
   const r = (await client.readContract({ address: c().registry, abi: receivableRegistryAbi, functionName: "get", args: [pool.receivableId] })) as {
     invoiceHash: Hex;
@@ -133,7 +156,8 @@ export async function poolStep(): Promise<PoolStep> {
 
 /** Grant the payout agent a fresh, tight session for this run only. */
 export async function grantRunSession(jobWallet: Address, sc: Scenario) {
-  const seller = requireAccount("SELLER_PRIVATE_KEY");
+  const pool = await getPool();
+  const seller = pool && pool.jobWallet?.toLowerCase() === jobWallet.toLowerCase() ? ownerKey(pool) : poolSeller();
   const payout = requireAccount("PAYOUT_SESSION_PRIVATE_KEY").address;
   const expiry = BigInt(Math.floor(Date.now() / 1000) + sc.session.ttlSeconds);
   const call = {

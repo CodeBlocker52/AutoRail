@@ -50,8 +50,9 @@ Set these for **Production** (and Preview if you want previews to work onchain).
 | `KV_REST_API_URL` | all routes | Upstash Redis REST URL (added automatically by the Vercel KV / Upstash integration) |
 | `KV_REST_API_TOKEN` | all routes | Upstash REST token |
 | `AUTORAIL_RPC_URL` | optional | server-side RPC override |
-| `ANTHROPIC_API_KEY` | AI payout agent, underwriter explanation (M3) | **Sensitive.** Server only, never `NEXT_PUBLIC_`. Without it (or if the account has no credit) runs use the labelled "Scripted fallback" and explanations use the template. |
-| `OPENAI_API_KEY` | only if `LLM_PROVIDER=openai` | **Sensitive.** Also set `LLM_MODEL`. |
+| `ANTHROPIC_API_KEY` | AI payout agent + underwriter explanation with `LLM_PROVIDER=anthropic` | **Sensitive.** Server only, never `NEXT_PUBLIC_`. Without it (or with no credit) runs use the labelled "Scripted fallback" and explanations use the template. |
+| `OPENAI_API_KEY` | `LLM_PROVIDER=openai`: OpenAI **or any OpenAI-compatible endpoint** (Groq: a `gsk_…` key) | **Sensitive.** Also set `LLM_MODEL` (and `LLM_BASE_URL` for non-OpenAI endpoints). |
+| `AGENT_POOL_SELLER_PRIVATE_KEY` | the AI agent pool (M3) | **Sensitive.** The dedicated "Autorail Agent Pool" seller (ERC-8004 agent #10 on Aevum); owns the pool JobWallet and signs its invoice, grants and top-ups. Required on Aevum: without it agent runs can't fund their pool. Set up with `pnpm ops:setup-agent-pool-seller`. |
 
 ### Server only, not secret: caps, reserves and the kill switch
 
@@ -70,14 +71,19 @@ Plain (non-sensitive) server variables; all optional, defaults shown. Every cap 
 | `AUTOPAY_DELAY_SECONDS` | `60` | wait after funding before Frontier Lab pays |
 | `LAB_TREASURY_RESERVE` | `100000` | tUSD8 units (0.10) the lab treasury never spends on auto-pay |
 | `LIQUIDITY_RESERVE` | `75000` | tUSD8 units (0.075) of vault idle liquidity onboarded vendors can't advance against |
-| `LLM_PROVIDER` | `anthropic` | `anthropic`, `openai`, or `mock` (deterministic agent, no LLM: CI and offline demos) |
+| `LLM_PROVIDER` | `anthropic` | `anthropic`, `openai` (OpenAI or any OpenAI-compatible endpoint, e.g. Groq), or `mock` (deterministic agent, no LLM: CI and offline demos). See "LLM provider switch" below. |
 | `LLM_MODEL` | `claude-sonnet-5-5` | model id; required for `openai` |
+| `LLM_BASE_URL` | unset | OpenAI-compatible endpoint for `LLM_PROVIDER=openai`, e.g. `https://api.groq.com/openai/v1`. `/api/health → llm.baseUrlHost` shows the host. |
+| `LLM_RPM` | `25` | client-side LLM requests per minute, shared across instances (store). Over it, a step waits instead of calling. |
+| `LLM_TPM` | `0` (off) | client-side LLM tokens per minute. Groq free tier: `7000` (its limit is 8k). |
+| `LLM_REASONING_EFFORT` | `low` | for reasoning models on the OpenAI path (gpt-oss, o-series) |
 | `LLM_DAILY_CALL_CAP` | `300` | LLM calls per UTC day across agent turns and explanations; past it, runs continue as "Scripted fallback" |
 | `AGENT_MAX_STEPS` | `12` | model turns per agent run (1–30) |
 | `AGENT_SUBMIT_BLOCKED` | `true` | send payments the simulation says will revert (explicit gas) so the revert is mined and verifiable; `false` = simulate only |
-| `AGENT_POOL_INVOICE` | `0.40` | tUSD8 invoice (demo seller #0 → Frontier Lab) that funds the AI agent pool JobWallet, opened once; a new one only after it's repaid |
+| `AGENT_POOL_INVOICE` | `0.40` | tUSD8 invoice (Agent Pool seller → Frontier Lab) that funds the AI agent pool JobWallet, opened once; a new one only after it's repaid |
+| `AGENT_POOL_DUE_DAYS` | `90` | due date of the pool invoice. Repay it before then with `pnpm ops:close-agent-pool --execute` (health warns 14 days ahead). |
 | `AGENT_POOL_MIN` | `0.07` | below this pool balance the next run tops the pool up first |
-| `AGENT_POOL_REFILL` | `0.20` | top-up amount: a plain tUSD8 transfer from the demo seller wallet into the pool JobWallet (no new advance). `pnpm ops:topup` also refills the pool to 0.30 from the recycled demo receivers. |
+| `AGENT_POOL_REFILL` | `0.20` | top-up amount: a plain tUSD8 transfer from the Agent Pool seller wallet into the pool JobWallet (no new advance). `pnpm ops:topup` also refills the pool to 0.30 from the recycled demo receivers. |
 | `CAP_AGENT_RUNS_DAILY` | `40` | AI agent runs per UTC day |
 | `CAP_AGENT_RUNS_IP_HOURLY` | `6` | AI agent runs per IP per hour |
 
@@ -86,6 +92,19 @@ Changing any of these needs a redeploy (or "Redeploy" without changes) to take e
 Leave out the "Run live" keys to disable live runs: preflight then reports "key isn't configured", and the Recorded run still works. The KV pair is required on Vercel: without it each serverless instance keeps its own in-memory idempotency keys and rate limits (see "Shared store" in `web/docs/UI.md`).
 
 Don't set `UPSTASH_REDIS_REST_URL` / `_TOKEN` as well as the `KV_` pair: `KV_` takes precedence.
+
+### LLM provider switch
+
+Change only these variables and redeploy. `/api/health → llm` confirms the provider, model, endpoint host and per-minute limits (never the key); each agent run's trace header shows "provider · model".
+
+| Provider | `LLM_PROVIDER` | `LLM_MODEL` | `LLM_BASE_URL` | Key (Sensitive) | Limits | Notes |
+|---|---|---|---|---|---|---|
+| Groq free tier (current) | `openai` | `openai/gpt-oss-120b` | `https://api.groq.com/openai/v1` | `OPENAI_API_KEY` = Groq `gsk_…` key | `LLM_RPM=25`, `LLM_TPM=7000` | Free tier: ~8k tokens/min and a daily token cap (an agent run is ~20–25k tokens). Over the minute budget a run waits; a 429 after 2 retries → "Scripted fallback (rate limit)". `GET https://api.groq.com/openai/v1/models` lists models. |
+| Anthropic | `anthropic` | `claude-sonnet-5-5` (default) | unset | `ANTHROPIC_API_KEY` | `LLM_RPM=25`, `LLM_TPM=0` | Strict tool use, prompt caching of the system prompt, server-side refusal fallback; cost per run is reported. |
+| OpenAI | `openai` | e.g. `gpt-5` | unset | `OPENAI_API_KEY` | as your plan allows | Chat Completions function tools (`strict`). |
+| Offline / CI | `mock` | – | – | none | – | Deterministic agent, labelled "Scripted (mock)". CI always uses this. |
+
+Every provider uses the same tools, prompts, redaction and guardrails; if the configured provider is unreachable, out of credit, rate-limited or capped, the run continues as the labelled "Scripted fallback" and the explanation uses the template.
 
 ## 3. Before you deploy
 

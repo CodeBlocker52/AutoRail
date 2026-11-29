@@ -260,7 +260,7 @@ export function makeWrites(d: WriteDeps) {
         if (!c.ok || !c.body.id) return { sent: false, error: c.body.message ?? `create failed (${c.status})`, code: c.body.code };
         id = c.body.id;
       }
-      type Run = { status: string; brain: string; model: string; fallbackReason?: string; summary?: string; outcome?: unknown; trace: { kind: string; title: string; txHash?: string; status?: string; errorName?: string; badge?: string }[] };
+      type Run = { status: string; brain: string; model: string; provider?: string; fallbackKind?: string; fallbackReason?: string; summary?: string; outcome?: unknown; trace: { kind: string; title: string; txHash?: string; status?: string; errorName?: string; badge?: string }[] };
       const started = Date.now();
       const budget = d.callBudgetMs ?? 45_000;
       let run: Run | null = null;
@@ -273,6 +273,11 @@ export function makeWrites(d: WriteDeps) {
         if (!s.ok) return { error: (s.body as { message?: string }).message ?? `step failed (${s.status})`, runId: id };
         run = s.body;
         if (run.status === "done" || run.status === "failed") break;
+        const wait = Number((s.body as { waitUntil?: number }).waitUntil ?? 0) - Date.now();
+        if (wait > 0) {
+          if (Date.now() + wait - started > budget) break; // tell the caller to continue later
+          await new Promise((r) => setTimeout(r, wait));
+        }
       }
       // the full trace (the step responses only carry new events)
       const full = await api<Run>(`/api/agents/runs/${id}`);
@@ -284,7 +289,7 @@ export function makeWrites(d: WriteDeps) {
         runId: id,
         status: run?.status,
         ...(finished ? {} : { next: `Still running: call run_payout_agent again with runId "${id}" (and dryRun: false, confirm: true) to continue.` }),
-        brain: run?.brain === "scripted" && run?.fallbackReason ? `Scripted fallback (${run.fallbackReason})` : `${run?.brain} ${run?.model}`,
+        brain: run?.brain === "scripted" && run?.fallbackReason ? `${run.fallbackKind === "rate_limit" ? "Scripted fallback (rate limit)" : "Scripted fallback"}: ${run.fallbackReason}` : `${run?.provider ?? run?.brain} · ${run?.model}`,
         summary: run?.summary,
         outcome: run?.outcome,
         badges: [...new Set(trace.filter((e) => e.badge).map((e) => e.badge))],

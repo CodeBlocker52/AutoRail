@@ -88,3 +88,27 @@ export function anthropicBrain(model = process.env.LLM_MODEL || DEFAULT_ANTHROPI
     },
   };
 }
+
+/** Plain text completion (underwriter explanation). */
+export async function anthropicText(system: string, user: string, model = process.env.LLM_MODEL || DEFAULT_ANTHROPIC_MODEL) {
+  const c = getClient();
+  try {
+    const res = await c.beta.messages.create({
+      model,
+      max_tokens: 600,
+      system,
+      messages: [{ role: "user", content: user }],
+      output_config: { effort: "low" },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+    });
+    if (res.stop_reason === "refusal") throw new LlmUnavailable("Refused", "The model declined.");
+    const text = res.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text).join(" ").replace(/\s+/g, " ").trim();
+    return { text, model, tokens: res.usage.input_tokens + res.usage.output_tokens };
+  } catch (e) {
+    if (e instanceof LlmUnavailable) throw e;
+    if (e instanceof Anthropic.RateLimitError) throw new LlmUnavailable("RateLimited", "The model provider is rate-limiting us.");
+    if (e instanceof Anthropic.APIError) throw new LlmUnavailable("ApiError", `Model API error ${e.status}.`);
+    throw new LlmUnavailable("ApiError", "Couldn't reach the model provider.");
+  }
+}

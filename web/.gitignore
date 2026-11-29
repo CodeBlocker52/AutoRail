@@ -9,6 +9,7 @@ next-env.d.ts
 .smoke
 .tmp-scripts
 .next-e2e
+.next-live
 test-results/
 playwright-report/
 

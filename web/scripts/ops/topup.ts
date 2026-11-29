@@ -55,6 +55,8 @@ const GAS_TARGETS: [string, string][] = [
   ["BUYER", "0.5"],
   ["ROLES_OPERATOR", "0.5"],
   ["UNDERWRITER", "0.5"],
+  // M3: the dedicated Agent Pool seller signs the pool's invoice, grants and top-ups (only if its key is present)
+  ...((/^AGENT_POOL_SELLER_PRIVATE_KEY=/m.test(readFileSync(join(__dirname, "../../../contracts/.env"), "utf8")) ? [["AGENT_POOL_SELLER", "0.2"]] : []) as [string, string][]),
 ];
 /** Accounts that only receive tUSD8 in the demo: safe to recycle from, in this order. Keep a little tQDAY on them. */
 const RECYCLE_FROM = ["ANNOTATOR_A", "ANNOTATOR_B", "MERCHANT", "SELLER"];

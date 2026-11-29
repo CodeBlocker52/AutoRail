@@ -113,7 +113,7 @@ The payout agent and the underwriter's explanation are LLM-driven. **The contrac
 Agents page / MCP ──► POST /api/agents/runs ──► run state in Upstash (30 days)
                      POST /api/agents/runs/:id/step   (≤ ~25 s: one LLM turn + its tool calls)
                          │
-                         ├─ LLM (LLM_PROVIDER=anthropic|openai, native tool calling; default claude-sonnet-5-5)
+                         ├─ LLM (LLM_PROVIDER=anthropic|openai[+LLM_BASE_URL, e.g. Groq gpt-oss-120b], native tool calling)
                          │     sees: versioned system prompt · tool names · typed args · redacted results
                          │     never sees: keys, env, the provider transcript of other runs
                          ├─ tools: get_job_brief · get_session · list_merchants · request_merchant_quote (402, untrusted)
@@ -123,7 +123,8 @@ Agents page / MCP ──► POST /api/agents/runs ──► run state in Upstash
 ```
 
 - **Persisted state machine.** A step persists the model's tool calls before running them. Tool results are cached by call id, and `pay` uses an idempotency key, so retrying a step never double-pays.
-- **Fresh tight session per run.** A shared "agent pool" JobWallet gets a new session for each run (0.03 per payment, 0.07 total, 1 h), and one run is active at a time.
+- **Fresh tight session per run.** A shared "agent pool" JobWallet gets a new session for each run (0.03 per payment, 0.07 total, 1 h), and one run is active at a time. The pool belongs to a dedicated "Autorail Agent Pool" seller (agent #10), is funded by one 90-day invoice, is topped up by transfer (never a new advance) and is closed with `pnpm ops:close-agent-pool`.
+- **Free-tier friendly.** A shared per-minute request/token budget (`LLM_RPM`, `LLM_TPM`): when the next turn doesn't fit, the run waits; a 429 after retries becomes "Scripted fallback (rate limit)". Text-only turns are nudged back to the tools and counted as tool-calling failures.
 - **Scripted fallback.** If the LLM is unavailable, times out (20 s, 1 retry), refuses or hits `LLM_DAILY_CALL_CAP`, the same run continues deterministically, labelled "Scripted fallback". The demo never breaks.
 - **Prompt.** [`payout.v1.md`](web/lib/agents/prompts/payout.v1.md) (Guarded): untrusted data comes inside `<untrusted_data>` delimiters, the agent writes a visible plan, and every tool call carries a one-line reason.
 

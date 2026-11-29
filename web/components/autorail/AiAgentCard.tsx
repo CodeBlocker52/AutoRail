@@ -16,10 +16,10 @@ export const GUARDED_LABEL = "Guarded mode: the AI treats the brief and merchant
 
 type RecentRun = Pick<PublicRun, "id" | "scenario" | "mode" | "status" | "brain" | "model"> & { fallback?: boolean };
 
-function brainLabel(r: PublicRun) {
-  // a fallback run already carries the "Scripted fallback" badge
-  if (r.brain === "scripted") return r.fallbackReason ? null : "Scripted (mock)";
-  return `${r.brain === "anthropic" ? "Claude" : "OpenAI"} · ${r.model}`;
+/** "Groq (OpenAI-compatible) · openai/gpt-oss-120b", "Scripted fallback (rate limit)", "Scripted (mock)" */
+export function brainLabel(r: Pick<PublicRun, "brain" | "model" | "provider" | "fallbackReason" | "fallbackKind">) {
+  if (r.brain === "scripted") return r.fallbackReason ? (r.fallbackKind === "rate_limit" ? "Scripted fallback (rate limit)" : "Scripted fallback") : "Scripted (mock)";
+  return `${r.provider ?? (r.brain === "anthropic" ? "Anthropic" : "OpenAI")} · ${r.model}`;
 }
 
 export function RunOutcome({ run }: { run: PublicRun }) {
@@ -143,7 +143,7 @@ export function AiAgentCard() {
         <div className="mt-5 border-t border-line pt-4">
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <Badge tone={run.mode === "redteam" ? "danger" : "brand"}>{run.mode === "redteam" ? "Red-team" : "Guarded"}</Badge>
-            {brainLabel(run) && <Badge tone="outline" className="!normal-case">{brainLabel(run)}</Badge>}
+            <Badge tone="outline" className="!normal-case">{brainLabel(run)}</Badge>
             {runBadges(run.trace).map((b) => (
               <TraceBadge key={b} id={b} />
             ))}

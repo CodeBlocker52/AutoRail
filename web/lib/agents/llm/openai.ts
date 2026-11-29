@@ -5,13 +5,23 @@ import { kickoff, LlmUnavailable, toolResultText, type Brain, type BrainTurn } f
 import type { RunState, ToolOutcome } from "../types";
 
 /**
- * OpenAI provider (LLM_PROVIDER=openai). Chat Completions with function tools. LLM_MODEL must be set;
- * cost is reported as null (no price table kept for other providers).
+ * OpenAI-compatible provider (LLM_PROVIDER=openai): Chat Completions with function tools.
+ * LLM_BASE_URL points it at any compatible endpoint (e.g. Groq: https://api.groq.com/openai/v1); LLM_MODEL is required.
+ * Cost is reported as null (no price table for other providers).
+ *
+ * Free tiers rate-limit hard: the SDK retries 429s up to twice with backoff (it honours retry-after); after that the
+ * error becomes LlmUnavailable("RateLimited") and the run continues as "Scripted fallback (rate limit)".
  */
 let client: OpenAI | null = null;
-function getClient() {
+let clientFor = "";
+export function openaiClient() {
   if (!process.env.OPENAI_API_KEY) throw new LlmUnavailable("NoKey", "OPENAI_API_KEY is not set.");
-  client ??= new OpenAI({ timeout: 20_000, maxRetries: 1 });
+  const baseURL = process.env.LLM_BASE_URL || undefined;
+  // rebuild if the endpoint changed (tests switch it)
+  if (!client || clientFor !== (baseURL ?? "")) {
+    client = new OpenAI({ baseURL, timeout: 20_000, maxRetries: 2 });
+    clientFor = baseURL ?? "";
+  }
   return client;
 }
 
@@ -20,13 +30,36 @@ const TOOLS: OpenAI.Chat.ChatCompletionTool[] = TOOL_LIST.map((t) => ({
   function: { name: t.name, description: t.description, parameters: inputJsonSchema(t), strict: true },
 }));
 
+/** gpt-oss models (OpenAI open weights, e.g. on Groq) take reasoning_effort; keep it low (cheaper, faster, no hidden plan) */
+const reasoningFor = (model: string) => (/gpt-oss|^o\d|gpt-5/i.test(model) ? { reasoning_effort: (process.env.LLM_REASONING_EFFORT || "low") as "low" | "medium" | "high" } : {});
+
+export function mapOpenAiError(e: unknown): LlmUnavailable {
+  if (e instanceof LlmUnavailable) return e;
+  if (e instanceof OpenAI.APIConnectionTimeoutError) return new LlmUnavailable("Timeout", "The model didn't answer within 20 s.");
+  if (e instanceof OpenAI.RateLimitError) {
+    // keep the provider's own wording (e.g. Groq: "… on tokens per day (TPD): Limit 200000 …"), it says which limit
+    const msg = (e as { error?: { message?: string } }).error?.message;
+    return new LlmUnavailable("RateLimited", `The model provider is rate-limiting us (HTTP 429 after retries)${msg ? `: ${String(msg).replace(/org_[A-Za-z0-9]+/g, "org").slice(0, 160)}` : "."}`);
+  }
+  if (e instanceof OpenAI.AuthenticationError) return new LlmUnavailable("NoKey", "The model provider rejected the API key.");
+  if (e instanceof OpenAI.APIError) {
+    const msg = (e as { error?: { message?: string } }).error?.message;
+    // the provider rejected the model's own malformed tool call (Groq: tool_use_failed): a tool-calling failure, not an outage
+    if (e.status === 400 && /tool call|tool_use_failed|parse tool|function call/i.test(`${msg ?? ""} ${e.message}`)) {
+      return new LlmUnavailable("BadOutput", `The model produced a malformed tool call${msg ? `: ${String(msg).slice(0, 120)}` : "."}`);
+    }
+    return new LlmUnavailable("ApiError", `Model API error ${e.status}${msg ? `: ${String(msg).slice(0, 160)}` : "."}`);
+  }
+  return new LlmUnavailable("ApiError", "Couldn't reach the model provider.");
+}
+
 export function openaiBrain(model = process.env.LLM_MODEL || ""): Brain {
   return {
     kind: "openai",
     model: model || "(LLM_MODEL not set)",
     async turn(run: RunState, system: string): Promise<BrainTurn> {
       if (!model) throw new LlmUnavailable("NoKey", "LLM_MODEL must be set for LLM_PROVIDER=openai.");
-      const c = getClient();
+      const c = openaiClient();
       if (run.native.length === 0) run.native.push({ role: "user", content: kickoff(run) } satisfies OpenAI.Chat.ChatCompletionMessageParam);
       let res: OpenAI.Chat.ChatCompletion;
       try {
@@ -35,19 +68,19 @@ export function openaiBrain(model = process.env.LLM_MODEL || ""): Brain {
           messages: [{ role: "system", content: system }, ...(run.native as OpenAI.Chat.ChatCompletionMessageParam[])],
           tools: TOOLS,
           tool_choice: "auto",
+          ...reasoningFor(model),
         });
       } catch (e) {
-        if (e instanceof OpenAI.APIConnectionTimeoutError) throw new LlmUnavailable("Timeout", "The model didn't answer within 20 s (after 1 retry).");
-        if (e instanceof OpenAI.RateLimitError) throw new LlmUnavailable("RateLimited", "The model provider is rate-limiting us.");
-        if (e instanceof OpenAI.AuthenticationError) throw new LlmUnavailable("NoKey", "The model provider rejected the API key.");
-        if (e instanceof OpenAI.APIError) throw new LlmUnavailable("ApiError", `Model API error ${e.status}.`);
-        throw new LlmUnavailable("ApiError", "Couldn't reach the model provider.");
+        throw mapOpenAiError(e);
       }
       const choice = res.choices[0];
       const msg = choice?.message;
       if (!msg) throw new LlmUnavailable("BadOutput", "Empty model response.");
       if (msg.refusal) return { text: "", toolCalls: [], stopReason: "refusal", refused: true, usage: usageOf(res) };
-      run.native.push(msg as OpenAI.Chat.ChatCompletionMessageParam);
+      // store only what the protocol needs; drop provider extras like `reasoning` (never shown, never replayed)
+      const stored: OpenAI.Chat.ChatCompletionAssistantMessageParam = { role: "assistant", content: msg.content ?? "" };
+      if (msg.tool_calls?.length) stored.tool_calls = msg.tool_calls;
+      run.native.push(stored);
       const toolCalls = (msg.tool_calls ?? [])
         .filter((t): t is OpenAI.Chat.ChatCompletionMessageFunctionToolCall => t.type === "function")
         .map((t) => {
@@ -65,6 +98,19 @@ export function openaiBrain(model = process.env.LLM_MODEL || ""): Brain {
       for (const r of results) run.native.push({ role: "tool", tool_call_id: r.id, content: toolResultText(r.output) } satisfies OpenAI.Chat.ChatCompletionMessageParam);
     },
   };
+}
+
+/** Plain text completion (underwriter explanation). */
+export async function openaiText(system: string, user: string, model = process.env.LLM_MODEL || "") {
+  if (!model) throw new LlmUnavailable("NoKey", "LLM_MODEL must be set for LLM_PROVIDER=openai.");
+  try {
+    const res = await openaiClient().chat.completions.create({ model, max_tokens: 600, messages: [{ role: "system", content: system }, { role: "user", content: user }], ...reasoningFor(model) });
+    const m = res.choices[0]?.message;
+    if (m?.refusal) throw new LlmUnavailable("Refused", "The model declined.");
+    return { text: (m?.content ?? "").replace(/\s+/g, " ").trim(), model, tokens: res.usage?.total_tokens ?? 0 };
+  } catch (e) {
+    throw mapOpenAiError(e);
+  }
 }
 
 function usageOf(res: OpenAI.Chat.ChatCompletion) {

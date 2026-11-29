@@ -1,5 +1,4 @@
 import "server-only";
-import Anthropic from "@anthropic-ai/sdk";
 import { formatUnits, type Address, type Hex } from "viem";
 import { autorailRolesAbi, creditFacilityAbi, receivableRegistryAbi, reputationRegistryAbi } from "@/lib/autorail/generated/abis";
 import { stateName } from "@/lib/autorail/mapping";
@@ -8,9 +7,13 @@ import { TARGET_CHAIN_ID } from "@/lib/chain/aevum";
 import { deployment, publicClient } from "@/lib/server/chain";
 import { approvedPayees } from "@/lib/server/ops";
 import { store } from "@/lib/server/store";
-import { takeDaily } from "@/lib/server/caps";
+import { CapError, takeDaily } from "@/lib/server/caps";
 import { log } from "@/lib/server/log";
-import { DEFAULT_ANTHROPIC_MODEL } from "./config";
+import { llmConfig } from "./config";
+import { anthropicText } from "./llm/anthropic";
+import { openaiText } from "./llm/openai";
+import { LlmUnavailable } from "./llm/brain";
+import { record, reserve } from "./llm/throttle";
 import { templateExplanation, validateExplanation, type OfferFacts } from "./explainRules";
 export type { OfferFacts };
 
@@ -91,8 +94,6 @@ Use only numbers that appear in the facts, written the same way (amounts in tUSD
 Explain why the offer has this band, advance and fee. No promises, no predictions about repayment, no advice.
 Reply with the sentences only.`;
 
-let client: Anthropic | null = null;
-
 export async function explainOffer(receivableId: Hex): Promise<(Explanation & { facts: OfferFacts }) | null> {
   const facts = await offerFacts(receivableId);
   if (!facts) return null;
@@ -100,31 +101,25 @@ export async function explainOffer(receivableId: Hex): Promise<(Explanation & { 
   const cached = await store.get<Explanation>(key);
   if (cached) return { ...cached, facts };
   const template: Explanation = { text: templateExplanation(facts), source: "template" };
-  if (!process.env.ANTHROPIC_API_KEY || (process.env.LLM_PROVIDER ?? "anthropic") !== "anthropic") return { ...template, reason: "LLM not configured", facts };
+  const cfg = llmConfig();
+  if (cfg.provider === "mock" || !cfg.configured) return { ...template, reason: "LLM not configured", facts };
   let out: Explanation = template;
   try {
+    const r = await reserve(store, TARGET_CHAIN_ID, 900);
+    if (!r.ok) throw new LlmUnavailable("RateLimited", `waiting for the ${r.why}`);
     await takeDaily(store, TARGET_CHAIN_ID, "llmCalls");
-    client ??= new Anthropic({ timeout: 20_000, maxRetries: 1 });
-    const model = process.env.LLM_MODEL || DEFAULT_ANTHROPIC_MODEL;
-    const res = await client.beta.messages.create({
-      model,
-      max_tokens: 600,
-      system: SYSTEM,
-      messages: [{ role: "user", content: `Facts (JSON):\n${JSON.stringify(facts, null, 2)}` }],
-      output_config: { effort: "low" },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-    });
-    if (res.stop_reason === "refusal") throw new Error("refusal");
-    const text = res.content.filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text").map((b) => b.text).join(" ").replace(/\s+/g, " ").trim();
-    const v = validateExplanation(text, facts);
-    out = v.ok ? { text, source: "ai", model } : { ...template, reason: `AI text rejected: ${v.why}` };
+    const user = `Facts (JSON):\n${JSON.stringify(facts, null, 2)}`;
+    const res = cfg.provider === "openai" ? await openaiText(SYSTEM, user, cfg.model) : await anthropicText(SYSTEM, user, cfg.model);
+    await record(store, TARGET_CHAIN_ID, res.tokens);
+    const v = validateExplanation(res.text, facts);
+    out = v.ok ? { text: res.text, source: "ai", model: `${cfg.label} · ${res.model}` } : { ...template, reason: `AI text rejected: ${v.why}` };
     if (!v.ok) log("warn", "explain.rejected", { receivableId, why: v.why });
   } catch (e) {
-    const msg = e instanceof Anthropic.APIError ? `Model API error ${e.status}` : String((e as Error)?.message ?? e).slice(0, 80);
-    out = { ...template, reason: `LLM unavailable (${msg})` };
+    const msg = e instanceof LlmUnavailable || e instanceof CapError ? e.message : String((e as Error)?.message ?? e).slice(0, 80);
+    out = { ...template, reason: `LLM unavailable (${msg.slice(0, 120)})` };
   }
   // cache AI results for 30 days; template fallbacks briefly, so a later AI attempt can replace them
-  await store.set(key, out, out.source === "ai" ? 30 * 86_400 : 600);
+  // (throttled: retry within a minute; other failures: 10 min)
+  await store.set(key, out, out.source === "ai" ? 30 * 86_400 : /waiting for the/.test(out.reason ?? "") ? 60 : 600);
   return { ...out, facts };
 }

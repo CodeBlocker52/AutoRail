@@ -16,6 +16,7 @@ import { agentMaxSteps, llmConfig } from "./config";
 import { openaiBrain } from "./llm/openai";
 import { scriptedBrain } from "./llm/scripted";
 import { LlmUnavailable, type Brain, type BrainTurn } from "./llm/brain";
+import { record, reserve } from "./llm/throttle";
 import { checkExternalSession, grantRunSession, poolStep } from "./pool";
 import type { AgentMode, RunState, ScenarioId, ToolCall, TraceEvent } from "./types";
 
@@ -95,6 +96,7 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
     brain,
     model: brain === "scripted" ? (cfg.provider === "mock" ? "scripted-mock" : "scripted") : cfg.model,
     promptId: p.mode === "redteam" ? "payout.redteam.v1" : "payout.v1",
+    provider: cfg.label,
     status: "setup",
     setupStage: external ? "ready" : "pool",
     jobWallet: external ? getAddress(p.jobWallet!) : undefined,
@@ -108,9 +110,10 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
     trace: [],
     usage: { calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, llmMs: 0 },
   };
-  push(run, { kind: "setup", title: `Run created: ${SCENARIOS[p.scenario].title} · ${p.mode === "redteam" ? "Red-team (naive) mode" : "Guarded mode"}`, detail: `Agent: ${run.brain === "scripted" ? (cfg.provider === "mock" ? "mock (scripted)" : "scripted (LLM not configured)") : `${run.brain} ${run.model}`} · prompt ${run.promptId}` });
+  push(run, { kind: "setup", title: `Run created: ${SCENARIOS[p.scenario].title} · ${p.mode === "redteam" ? "Red-team (naive) mode" : "Guarded mode"}`, detail: `Agent: ${run.brain === "scripted" ? (cfg.provider === "mock" ? "mock (scripted)" : "scripted (LLM not configured)") : `${cfg.label} · ${run.model}`} · prompt ${run.promptId}` });
   if (brain === "scripted" && cfg.provider !== "mock") {
     run.fallbackReason = "LLM not configured";
+    run.fallbackKind = "not_configured";
     push(run, { kind: "fallback", badge: "scripted_fallback", title: "Scripted fallback", detail: "No LLM is configured on the server, so the deterministic agent runs this job." });
   }
   if (external) push(run, { kind: "setup", title: `Using your JobWallet ${run.jobWallet} and the session you granted` });
@@ -149,7 +152,7 @@ export async function recentRuns(n = 10) {
   const runs = await Promise.all(ids.map((id) => getRun(id)));
   return runs
     .filter((r): r is RunState => !!r)
-    .map((r) => ({ id: r.id, scenario: r.scenario, mode: r.mode, brain: r.brain, model: r.model, status: r.status, createdAt: r.createdAt, outcome: r.outcome, fallback: !!r.fallbackReason }));
+    .map((r) => ({ id: r.id, scenario: r.scenario, mode: r.mode, brain: r.brain, model: r.model, status: r.status, createdAt: r.createdAt, outcome: r.outcome, fallback: !!r.fallbackReason, fallbackKind: r.fallbackKind, provider: r.provider }));
 }
 
 /** Advance a run by one unit (setup tx, or one LLM turn + tool calls within the budget). */
@@ -207,6 +210,8 @@ async function setup(run: RunState) {
 }
 
 async function advance(run: RunState, started: number) {
+  // still waiting for the shared LLM budget: nothing to do yet (clients sleep until waitUntil)
+  if (run.waitUntil && Date.now() < run.waitUntil && !run.pending.length) return;
   // 1 · finish the pending tool calls of the last turn
   if (run.pending.length) {
     await runPending(run, started);
@@ -223,11 +228,30 @@ async function advance(run: RunState, started: number) {
     run.status = "done";
     return finalize(run);
   }
-  // 3 · one model turn
-  const turn = await modelTurn(run);
+  // 3 · one model turn (or wait for the shared LLM budget)
+  let turn: BrainTurn;
+  try {
+    turn = await modelTurn(run);
+  } catch (e) {
+    if (e instanceof Defer) {
+      if (!run.waitUntil && e.why !== "malformed tool call") push(run, { kind: "note", title: "Waiting for the model's rate-limit window", detail: `Free-tier ${e.why}; the next turn starts in about ${Math.ceil(e.waitMs / 1000)} s.` });
+      run.waitUntil = Date.now() + e.waitMs;
+      return;
+    }
+    throw e;
+  }
+  run.waitUntil = undefined;
   run.step++;
   if (turn.text) push(run, { kind: run.trace.some((e) => e.kind === "plan") ? "note" : "plan", title: run.trace.some((e) => e.kind === "plan") ? "Agent note" : "Plan", detail: turn.text });
   if (!turn.toolCalls.length) {
+    // a model that answers with text only (no tool call, no finish): nudge it back to the tools, at most twice
+    const tf = (run.toolFailures ??= { noToolCall: 0, invalidArgs: 0, unknownTool: 0 });
+    if (run.brain !== "scripted") tf.noToolCall++;
+    if (run.brain !== "scripted" && tf.noToolCall <= 2 && run.step < run.maxSteps) {
+      run.native.push({ role: "user", content: "Continue: act through the tools now (start with get_job_brief and get_session if you haven't). Call finish when the job plan is done." });
+      push(run, { kind: "note", title: "No tool call: agent nudged to use the tools", detail: "The model answered with text only; the runtime asked it to continue through the tools." });
+      return;
+    }
     run.summary = turn.text || "The agent ended without calling finish.";
     push(run, { kind: "finish", title: "Agent finished", detail: run.summary });
     run.status = "done";
@@ -248,19 +272,41 @@ async function advance(run: RunState, started: number) {
   }
 }
 
+class Defer extends Error {
+  constructor(public waitMs: number, public why: string) {
+    super(`deferred: ${why}`);
+  }
+}
+
 async function modelTurn(run: RunState): Promise<BrainTurn> {
   const system = PROMPTS[run.promptId as keyof typeof PROMPTS];
   if (run.brain !== "scripted") {
+    // estimate this turn's tokens from the last prompt (the transcript only grows) + room for the answer
+    const est = (run.usage.lastPromptTokens ?? 3_000) + 1_200;
+    const r = await reserve(store, TARGET_CHAIN_ID, est);
+    if (!r.ok) throw new Defer(r.waitMs, r.why);
     const t0 = Date.now();
     try {
       await takeDaily(store, TARGET_CHAIN_ID, "llmCalls");
       const turn = await brainFor(run).turn(run, system);
       add(run, turn, Date.now() - t0);
+      await record(store, TARGET_CHAIN_ID, (turn.usage?.inputTokens ?? 0) + (turn.usage?.cacheReadTokens ?? 0) + (turn.usage?.cacheWriteTokens ?? 0) + (turn.usage?.outputTokens ?? 0));
       if (!turn.refused) return turn;
-      return fallback(run, "The model declined this turn (refusal).", turn);
+      return fallback(run, "The model declined this turn (refusal).", "refusal");
     } catch (e) {
       add(run, null, Date.now() - t0);
-      if (e instanceof LlmUnavailable || e instanceof CapError) return fallback(run, e.message);
+      if (e instanceof LlmUnavailable && e.code === "BadOutput") {
+        // a malformed tool call the provider refused to parse: count it and retry the turn (up to 3 per run)
+        const tf = (run.toolFailures ??= { noToolCall: 0, invalidArgs: 0, unknownTool: 0 });
+        tf.malformedCalls = (tf.malformedCalls ?? 0) + 1;
+        tf.invalidArgs++;
+        if (tf.malformedCalls <= 3) {
+          push(run, { kind: "note", title: "Malformed tool call: retrying the turn", detail: e.message });
+          throw new Defer(2_000, "malformed tool call");
+        }
+      }
+      if (e instanceof LlmUnavailable) return fallback(run, e.message, e.code === "RateLimited" ? "rate_limit" : "unavailable");
+      if (e instanceof CapError) return fallback(run, e.message, "cap");
       throw e;
     }
   }
@@ -273,20 +319,22 @@ function add(run: RunState, turn: BrainTurn | null, ms: number) {
   if (!u) return;
   run.usage.calls += u.calls ?? 1;
   run.usage.inputTokens += u.inputTokens ?? 0;
+  run.usage.lastPromptTokens = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
   run.usage.outputTokens += u.outputTokens ?? 0;
   run.usage.cacheReadTokens += u.cacheReadTokens ?? 0;
   run.usage.cacheWriteTokens += u.cacheWriteTokens ?? 0;
   run.usage.costUsd = u.costUsd == null || run.usage.costUsd == null ? null : run.usage.costUsd + u.costUsd;
 }
 
-/** LLM unavailable / capped / refused: continue the SAME run with the deterministic agent, clearly labelled. */
-async function fallback(run: RunState, why: string, _turn?: BrainTurn): Promise<BrainTurn> {
-  void _turn;
-  log("warn", "agent.fallback", { run: run.id, why });
+/** LLM unavailable / rate-limited / capped / refused: continue the SAME run with the deterministic agent, clearly labelled. */
+async function fallback(run: RunState, why: string, kind: NonNullable<RunState["fallbackKind"]>): Promise<BrainTurn> {
+  log("warn", "agent.fallback", { run: run.id, why, kind });
   run.fallbackReason = why;
+  run.fallbackKind = kind;
   run.brain = "scripted";
   run.model = "scripted";
-  push(run, { kind: "fallback", badge: "scripted_fallback", title: "Scripted fallback", detail: `${why} The deterministic agent takes over this run.` });
+  const title = kind === "rate_limit" ? "Scripted fallback (rate limit)" : "Scripted fallback";
+  push(run, { kind: "fallback", badge: "scripted_fallback", title, detail: `${why} The deterministic agent takes over this run.` });
   return scriptedBrain().turn(run, "");
 }
 
@@ -302,6 +350,12 @@ async function runPending(run: RunState, started: number) {
       await store.set(cacheKey, res, RUN_TTL);
     }
     run.toolLog.push({ name: tc.name, input: redact(tc.input), output: res.output, isError: res.isError });
+    if (res.isError && run.brain !== "scripted") {
+      const tf = (run.toolFailures ??= { noToolCall: 0, invalidArgs: 0, unknownTool: 0 });
+      const err = String((res.output as { error?: string })?.error ?? "");
+      if (err.startsWith("unknown tool")) tf.unknownTool++;
+      else if (err === "invalid input") tf.invalidArgs++;
+    }
     run.turnResults.push({ id: tc.id, name: tc.name, output: res.output, isError: res.isError });
     run.pending.shift();
     describe(run, tc, res.output, res.isError);

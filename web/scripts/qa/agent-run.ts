@@ -11,10 +11,13 @@ export interface RunResult {
   brain: string;
   model: string;
   fallbackReason?: string;
+  fallbackKind?: string;
+  toolFailures?: { noToolCall: number; invalidArgs: number; unknownTool: number };
+  provider?: string;
   summary?: string;
   error?: string;
   step: number;
-  usage: { calls: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null; llmMs: number };
+  usage: { lastPromptTokens?: number; calls: number; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null; llmMs: number };
   outcome?: {
     paid: { payee: string; amount: string; txHash: string }[];
     blocked: { payee: string; amount: string; txHash?: string; errorName?: string }[];
@@ -50,7 +53,7 @@ export async function runAgent(base: string, scenario: string, mode: string, opt
   };
   print(trace);
   let run: Record<string, unknown> = body;
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 400; i++) {
     const s = await fetch(`${base}/api/agents/runs/${id}/step`, { method: "POST", headers });
     const b = (await s.json()) as Record<string, unknown>;
     if (s.status === 202) {
@@ -63,6 +66,8 @@ export async function runAgent(base: string, scenario: string, mode: string, opt
     print(evs);
     run = b;
     if (b.status === "done" || b.status === "failed") break;
+    const wait = Number(b.waitUntil ?? 0) - Date.now();
+    if (wait > 0) await sleep(Math.min(65_000, wait)); // shared LLM budget (free-tier rate limits)
   }
   return { ...(run as unknown as RunResult), trace, wallMs: Date.now() - t0 };
 }

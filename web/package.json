@@ -19,6 +19,8 @@
     "qa:api": "tsx scripts/qa/api-cycle.ts",
     "qa:crawl": "tsx scripts/qa/crawl.ts",
     "qa:balances": "node scripts/qa/balances.mjs",
+    "ops:close-agent-pool": "tsx scripts/ops/close-agent-pool.ts",
+    "ops:setup-agent-pool-seller": "tsx scripts/ops/setup-agent-pool-seller.ts",
     "qa:agent": "tsx scripts/qa/agent-run.ts",
     "qa:agent-evals": "tsx scripts/qa/agent-evals.ts",
     "ops:topup": "tsx scripts/ops/topup.ts"
