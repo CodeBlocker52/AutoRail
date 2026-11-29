@@ -11,8 +11,8 @@
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "smoke": "tsx scripts/mock-smoke.ts",
-    "prebuild": "node scripts/sync-deployments.mjs",
-    "sync": "node scripts/sync-deployments.mjs",
+    "prebuild": "node scripts/sync-deployments.mjs && node scripts/sync-prompts.mjs",
+    "sync": "node scripts/sync-deployments.mjs && node scripts/sync-prompts.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "smoke:onchain": "tsx scripts/onchain-smoke.ts",
@@ -22,6 +22,8 @@
     "ops:topup": "tsx scripts/ops/topup.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@rainbow-me/rainbowkit": "^2.2.11",
     "@tanstack/react-query": "^5.108.1",
     "@upstash/redis": "^1.41.0",
@@ -29,12 +31,14 @@
     "framer-motion": "^14.14.0",
     "lucide-react": "^1.76.0",
     "next": "^15.5.29",
+    "openai": "^7.65.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "recharts": "^3.11.0",
     "server-only": "^0.0.1",
     "viem": "^2.58.1",
-    "wagmi": "^2.19.5"
+    "wagmi": "^2.19.5",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.7",

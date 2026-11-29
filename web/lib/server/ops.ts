@@ -152,7 +152,13 @@ export interface PayoutResult {
  * (explicit gas, so it's a real mined revert with a tx hash) and recorded, because blocked attempts are the
  * audit trail. Idempotent per `idempotencyKey` + line index.
  */
-export async function runPayout(jobWallet: Address, lines: PayoutLine[], idempotencyKey: string): Promise<PayoutResult[]> {
+export async function runPayout(
+  jobWallet: Address,
+  lines: PayoutLine[],
+  idempotencyKey: string,
+  opts: { submitBlocked?: boolean } = {},
+): Promise<PayoutResult[]> {
+  const submitBlocked = opts.submitBlocked ?? true;
   const agent = requireAccount("PAYOUT_SESSION_PRIVATE_KEY");
   const client = publicClient();
   // only wallets where the payout agent actually holds (or held) a session
@@ -162,7 +168,7 @@ export async function runPayout(jobWallet: Address, lines: PayoutLine[], idempot
   for (const [i, line] of lines.entries()) {
     const key = `payout:${TARGET_CHAIN_ID}:${idempotencyKey}:${i}`;
     const prev = await store.get<PayoutResult>(key);
-    if (prev?.hash && prev.status !== "skipped") {
+    if ((prev?.hash && prev.status !== "skipped") || (prev && !prev.hash && prev.status === "blocked")) {
       results.push(prev);
       continue;
     }
@@ -186,6 +192,14 @@ export async function runPayout(jobWallet: Address, lines: PayoutLine[], idempot
       await simulate(agent, call);
     } catch {
       willRevert = true;
+    }
+    if (willRevert && !submitBlocked) {
+      // report the refusal without sending (AGENT_SUBMIT_BLOCKED=false): decoded from the simulation
+      const { errorName } = await revertReason(agent.address, call as unknown as Parameters<typeof revertReason>[1]);
+      const res: PayoutResult = { payee: line.payee, payeeLabel: ADDRESS_LABELS[line.payee.toLowerCase()] ?? line.payee, amount: line.amount.toString(), status: "blocked", errorName, note: line.note };
+      await store.set(key, res, 86_400);
+      results.push(res);
+      continue;
     }
     const sent = await send(agent, call, {
       gas: willRevert ? 250_000n : undefined,
