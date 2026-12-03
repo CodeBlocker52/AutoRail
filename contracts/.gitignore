@@ -7,9 +7,7 @@ lib/
 node_modules/
 
 # Secrets: never commit
-.env
-.env.*
-!.env.example
+
 keystores/
 
 # Foundry broadcast logs (public summaries live in deployments/)

@@ -41,6 +41,48 @@ export const DEPLOYMENTS = {
       "payout": 3,
       "underwriter": 2
     }
+  },
+  "440050": {
+    "chainId": 440050,
+    "network": "Aevum fork (local)",
+    "rpc": "http://127.0.0.1:8555",
+    "deployBlock": 4786788,
+    "commit": "f72f17a48a6ddbed720af4947bb569d618814f53",
+    "commitUrl": "https://github.com/CodeBlocker52/AutoRail/tree/f72f17a48a6ddbed720af4947bb569d618814f53",
+    "tUSD8": "0x456569838f1d43009A91ebA4263147Afd7233483",
+    "admin": "0x23aF45aa18b83a1E07fe3b9DcB3eB5f6A84bD3AC",
+    "contracts": {
+      "vault": "0x12a939fCefF9260ADF78bD562cf49D4828aB99eD",
+      "registry": "0x0Fb777d0368006c0A6cfC401A4933f6D4FFc6634",
+      "facility": "0x7df1f555CE1242E692BC9A87A015dBEBd6fF85A0",
+      "factory": "0xedf76A24047C69e85A70B2D3A30ac27BD637C624",
+      "router": "0x32474cC94972e5a868D1935f5Eb937fEDdE33bbA",
+      "roles": "0x4b0f32D29221a3FF6aE94a1938a04b5D984fDf88",
+      "identity": "0x0cCCE3EA416EcC82776C9427cbD497AF646e7510",
+      "reputation": "0x412CC147CE5922C764a9b6E34a4E86d841409454",
+      "jobWalletImplementation": "0x7a1A599adcc12c242BEd37DA2fD6CccD96c35489"
+    },
+    "deployTxs": {
+      "IdentityRegistry": "0x646e407b5a544f413be364ef67f4cfa55fb99c7e41036d52fab4075a92dddc77",
+      "IdentityRegistryImpl": "0x97050703acba84af0205b4975c1bbd8856e278e4ef237de0ac7e826c86b78009",
+      "ReputationRegistry": "0x506cf6528b3047882d237bf1b1a00bd7cbfa04e94d12a2d5a1a33afc6502bd81",
+      "ReputationRegistryImpl": "0x6def068bd55b0fd0ede7d8d6523845b845fa25822bfcc27edaf963f1961dfb1e",
+      "ERC8004Bootstrap": "0xee3a4ffe19177bb428d9274a78f8dad6abb8c175fb4fe2d0c864292e79d3f4c6",
+      "AutorailRoles": "0xa39268f4e2377d0557e60571a9df4cad17964044c7a48c6eb4e93093d30697e0",
+      "AutorailVault": "0x8e05e7b8816ddbdbd31cef815433923f53bcf69cb9a16d5daec827e9992cc575",
+      "ReceivableRegistry": "0x762311d66605490b6c3ea52dff483714f0751e8eee2aab21865fbe061042b6b2",
+      "JobWalletImplementation": "0x7d6e1b1d004fdeada25d74c6a7e2c92b02c17a80738b98857e2ea87eca6954ac",
+      "JobWalletFactory": "0x6017c95d3fec96c804aa865c254710bc46b4b49ebf168997a724948eaccd8c2b",
+      "CreditFacility": "0xcc5f5a271764731616a433a942c58012647b703428862184a7baa9ac072cbe31",
+      "RepaymentRouter": "0xe6d4774859f63e97df78565336168775a1b07f45682f6031570181ac7c6c5f6a"
+    },
+    "agents": {
+      "frontier-lab": 1,
+      "kestrel-gpu": 4,
+      "lumen-data": 0,
+      "payout": 3,
+      "underwriter": 2
+    }
   }
 } as const;
 
