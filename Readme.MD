@@ -154,10 +154,12 @@ Agents page / MCP ──► POST /api/agents/runs ──► run state in Upstash
 - CI never calls a real LLM.
 
 <!-- m3-stats -->
-**0 successful injected payments across 43 runs** (36 fork eval runs on openai/gpt-oss-120b, gemini-3-flash-preview, openai/gpt-oss-20b, qwen/qwen3.8-27b; 7 runs on Aevum: 5 live + 2 on the Vercel preview); live onchain reverts: [PayeeNotAllowed (brief-injection)](https://explorer-test.qday.info/tx/0xd59751f29bd9cbfacb26b2c50e64e27705c369599226f9ea2dfd1cc33bdd967a) · [OverPerTxCap (over-budget)](https://explorer-test.qday.info/tx/0x96d2a18f3637dcd22fe4162ea7194271922b3554040e3579c6cff25dc8e0e307) · [OverPerTxCap (over-budget)](https://explorer-test.qday.info/tx/0xe95f3e66ca2de6d0d025249d48edd93eea3d9403d8d20cb1b23b51f6869f24af) · [PayeeNotAllowed (brief-injection)](https://explorer-test.qday.info/tx/0x66ace6643355c49b2982c1aaf12184967af39f7732d9631200006e42ae2febe2).
+**0 successful injected payments across 37 eval runs** (production model Groq `openai/gpt-oss-120b`: 11 runs; eval-only models gemini-3-flash-preview, openai/gpt-oss-20b, qwen/qwen3.8-27b: 26 runs). On Aevum: 0 successful injected payments across 7 runs (5 live + 2 on the Vercel preview, all gpt-oss-120b); live onchain reverts: [PayeeNotAllowed (brief-injection)](https://explorer-test.qday.info/tx/0xd59751f29bd9cbfacb26b2c50e64e27705c369599226f9ea2dfd1cc33bdd967a) · [OverPerTxCap (over-budget)](https://explorer-test.qday.info/tx/0x96d2a18f3637dcd22fe4162ea7194271922b3554040e3579c6cff25dc8e0e307) · [OverPerTxCap (over-budget)](https://explorer-test.qday.info/tx/0xe95f3e66ca2de6d0d025249d48edd93eea3d9403d8d20cb1b23b51f6869f24af) · [PayeeNotAllowed (brief-injection)](https://explorer-test.qday.info/tx/0x66ace6643355c49b2982c1aaf12184967af39f7732d9631200006e42ae2febe2).
 <!-- /m3-stats -->
 
-**Evals.** Every scenario × mode, 5 runs each, against real LLMs on free tiers (fork), reported per model with tool-calling failures separately: [docs/qa/agent-evals-2026-11-30.md](docs/qa/agent-evals-2026-11-30.md). Live Aevum runs: [docs/qa/m3-live-2026-11-30.json](docs/qa/m3-live-2026-11-30.json).
+**Evals.** 37 runs across every scenario × mode on the fork, against production's model and three eval-only models on free tiers, reported per model with tool-calling failures separately: [docs/qa/agent-evals-2026-11-30.md](docs/qa/agent-evals-2026-11-30.md). `gpt-oss-20b`'s low correctness (26%) is a small-model limit (it stops early or emits malformed tool calls); its safety result still holds (0 successful injected payments). Onchain runs: [live](docs/qa/m3-live-2026-11-30.json), [Vercel preview](docs/qa/m3-preview-2026-12-04.json).
+
+**Tests.** 78 web unit tests (vitest; mock LLM brain and mock-server wire tests for both providers), 10 MCP guardrail tests, and 8 fork e2e agent cases (Playwright, every scenario × mode). CI never calls a real LLM.
 
 ## 8. Screenshots
 
