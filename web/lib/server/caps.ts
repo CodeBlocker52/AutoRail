@@ -33,9 +33,12 @@ export function limits() {
     autoPayPerVendor: num("CAP_AUTOPAY_VENDOR_DAILY", 2),
     runLive: num("CAP_RUNLIVE_DAILY", 6),
     runLivePerIpHour: num("CAP_RUNLIVE_IP_HOURLY", 1),
+    agentRuns: num("CAP_AGENT_RUNS_DAILY", 40),
+    agentRunsPerIpHour: num("CAP_AGENT_RUNS_IP_HOURLY", 6),
+    llmCalls: num("LLM_DAILY_CALL_CAP", 300),
   };
 }
-export type CapName = "onboard" | "drip" | "autoConfirm" | "autoPay" | "runLive";
+export type CapName = "onboard" | "drip" | "autoConfirm" | "autoPay" | "runLive" | "agentRuns" | "llmCalls";
 
 export const isPaused = () => process.env.DEMO_PAUSED === "true";
 export const PAUSED_MESSAGE = "The live demo is paused right now. Browse the recorded run, use Demo data, or try again later.";
@@ -55,6 +58,8 @@ const MESSAGES: Record<CapName, string> = {
   autoConfirm: "Frontier Lab has reached today's auto-confirm limit. Ask a lab wallet to confirm, or try again tomorrow (UTC).",
   autoPay: "Frontier Lab has reached today's auto-pay limit (testnet demo). The invoice stays Funded; a lab wallet can still pay it.",
   runLive: "Today's limit of live runs has been reached. Replay the recorded run instead.",
+  agentRuns: "Today's limit of AI agent runs has been reached. Open a previous run's trace, or try again tomorrow (UTC).",
+  llmCalls: "Today's LLM call budget is used up; the agent continues as a scripted fallback.",
 };
 
 /**
@@ -105,11 +110,11 @@ export async function takeHourly(kv: KV, chainId: number, name: string, scopeId:
 /** Used / limit / remaining for /api/health. */
 export async function usage(kv: KV, chainId: number) {
   const l = limits();
-  const names: CapName[] = ["onboard", "drip", "autoConfirm", "autoPay", "runLive"];
+  const names: CapName[] = ["onboard", "drip", "autoConfirm", "autoPay", "runLive", "agentRuns", "llmCalls"];
   const out: Record<string, { limit: number; used: number; remaining: number }> = {};
   for (const n of names) {
     const used = Number((await kv.get<number>(key(chainId, n))) ?? 0);
     out[n] = { limit: l[n], used, remaining: Math.max(0, l[n] - used) };
   }
-  return { day: utcDay(), paused: isPaused(), caps: out, perVendor: { autoPay: l.autoPayPerVendor }, perIpHour: { runLive: l.runLivePerIpHour } };
+  return { day: utcDay(), paused: isPaused(), caps: out, perVendor: { autoPay: l.autoPayPerVendor }, perIpHour: { runLive: l.runLivePerIpHour, agentRuns: l.agentRunsPerIpHour } };
 }

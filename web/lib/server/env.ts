@@ -14,7 +14,8 @@ export type KeyName =
   | "SELLER_PRIVATE_KEY"
   | "BUYER_PRIVATE_KEY"
   | "ROLES_OPERATOR_PRIVATE_KEY"
-  | "DRIP_PRIVATE_KEY";
+  | "DRIP_PRIVATE_KEY"
+  | "AGENT_POOL_SELLER_PRIVATE_KEY";
 
 const cache = new Map<KeyName, PrivateKeyAccount | null>();
 

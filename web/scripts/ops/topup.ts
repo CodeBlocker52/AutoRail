@@ -10,6 +10,9 @@
  *    Hard budget: --max-tusd8 (default 0.6). Targets: --treasury (default 0.40) and --lender (default 0.20).
  * 3. QA wallets (addresses from web/.env.qa): tQDAY ≥ 0.05 each from the deployer, and tUSD8 for one `pnpm qa:api` run
  *    (QA_LENDER --qa-lender 0.05, QA_LAB --qa-lab 0.10) from the same recycled sources and budget. Skip with --no-qa.
+ * 4. AI agent pool (M3): the pool JobWallet (address from $APP/api/health → agents.pool) back to --agent-pool
+ *    (default 0.30) from the same recycled sources and budget. Agent payouts land on the annotators and the merchant,
+ *    so this closes the loop. --app (default https://autorail-qday.vercel.app); skip with --no-agent-pool.
  * Prints balances before and after.
  */
 import { readFileSync } from "node:fs";
@@ -32,6 +35,9 @@ const WITH_QA = !args.includes("--no-qa");
 const QA_LENDER_TARGET = parseUnits(opt("qa-lender", "0.05"), 6);
 const QA_LAB_TARGET = parseUnits(opt("qa-lab", "0.10"), 6);
 const QA_GAS = parseEther("0.05");
+const AGENT_POOL_TARGET = parseUnits(opt("agent-pool", "0.30"), 6);
+const WITH_POOL = !args.includes("--no-agent-pool");
+const APP = opt("app", "https://autorail-qday.vercel.app").replace(/\/$/, "");
 /** QA burner addresses only (keys are never read here). */
 const qaEnv = (() => {
   try {
@@ -49,6 +55,8 @@ const GAS_TARGETS: [string, string][] = [
   ["BUYER", "0.5"],
   ["ROLES_OPERATOR", "0.5"],
   ["UNDERWRITER", "0.5"],
+  // M3: the dedicated Agent Pool seller signs the pool's invoice, grants and top-ups (only if its key is present)
+  ...((/^AGENT_POOL_SELLER_PRIVATE_KEY=/m.test(readFileSync(join(__dirname, "../../../contracts/.env"), "utf8")) ? [["AGENT_POOL_SELLER", "0.2"]] : []) as [string, string][]),
 ];
 /** Accounts that only receive tUSD8 in the demo: safe to recycle from, in this order. Keep a little tQDAY on them. */
 const RECYCLE_FROM = ["ANNOTATOR_A", "ANNOTATOR_B", "MERCHANT", "SELLER"];
@@ -139,6 +147,24 @@ async function main() {
     const qb = QA.find(([n]) => n === "QA_LAB")?.[1];
     if (ql) needs.push(["QA_LENDER", ql, QA_LENDER_TARGET - (await usd(ql))]);
     if (qb) needs.push(["QA_LAB", qb, QA_LAB_TARGET - (await usd(qb))]);
+  }
+  if (WITH_POOL) {
+    try {
+      // protected Vercel previews: send the automation bypass secret if web/.env.local has one
+      const bypass = (() => {
+        try {
+          return readFileSync(join(__dirname, "../../.env.local"), "utf8").match(/^VERCEL_AUTOMATION_BYPASS_SECRET=["']?([^"'\n]+)/m)?.[1]?.trim();
+        } catch {
+          return undefined;
+        }
+      })();
+      const h = (await (await fetch(`${APP}/api/health`, { headers: bypass ? { "x-vercel-protection-bypass": bypass } : {} })).json()) as { agents?: { pool?: { configured: boolean; jobWallet?: Address; closed?: boolean } } };
+      const pool = h.agents?.pool;
+      if (pool?.configured && pool.jobWallet && !pool.closed) needs.push(["AI agent pool", pool.jobWallet, AGENT_POOL_TARGET - (await usd(pool.jobWallet))]);
+      else console.log(`  AI agent pool: not set up yet at ${APP} (the first agent run creates it)`);
+    } catch (e) {
+      console.log(`  AI agent pool: couldn't read ${APP}/api/health (${(e as Error).message})`);
+    }
   }
   let budget = MAX_TUSD8;
   const sources = await Promise.all(RECYCLE_FROM.map(async (n) => ({ n, a: acct(n), bal: await usd(acct(n).address) })));

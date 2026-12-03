@@ -1,3 +1,6 @@
 # False positive: generic-api-key matched a public 40-hex address (the payout agent's session-key ADDRESS,
 # also listed in contracts/docs/ACCOUNTS.md), not a key. Private keys are 64 hex and never committed.
 66a90f6ed6bcfcbd173243c33e75cdf34e54fd7d:web/tests/mapping.test.ts:generic-api-key:60
+# False positive: the MCP transcript's grant_session plan printed the payout agent's public session-key ADDRESS
+# under "key" (40 hex, same as /api/agents/payout-key). The field is now payoutAgentAddress.
+4272f6497bad8bbbda7d63c735669a119e9704b9:docs/qa/m3-mcp-fork-transcript-2026-11-29.txt:generic-api-key:159

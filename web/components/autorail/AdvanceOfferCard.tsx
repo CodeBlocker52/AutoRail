@@ -1,5 +1,4 @@
 "use client";
-import { Sparkles } from "lucide-react";
 import type { Receivable } from "@/lib/autorail/types";
 import { pct } from "@/lib/autorail/format";
 import { useAdvanceOffer, useClient, useTx } from "@/hooks";
@@ -10,6 +9,7 @@ import { Card, CardHeader } from "@/components/ui/Card";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { TxStatus } from "@/components/ui/TxStatus";
 import { AutoPayStatus } from "./AutoPayStatus";
+import { AiExplanation } from "./AiExplanation";
 
 /** Underwriter's offer (or the funded terms) with the plain-English explanation. */
 export function AdvanceOfferCard({ receivable }: { receivable: Receivable }) {
@@ -41,15 +41,7 @@ export function AdvanceOfferCard({ receivable }: { receivable: Receivable }) {
               </div>
             ))}
           </dl>
-          <div className="mt-4 flex gap-3 rounded-[10px] border border-brand-line bg-brand-soft/50 p-4">
-            <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden />
-            <div>
-              <p className="text-[14.5px] leading-relaxed text-text">{offer.explanation}</p>
-              <p className="mt-2 font-mono text-[11px] uppercase tracking-[0.12em] text-muted">
-                Score {offer.vendorScore}/100 · buyer tier {offer.buyerTier} · rules decide, the LLM explains
-              </p>
-            </div>
-          </div>
+          <AiExplanation className="mt-4" receivableId={receivable.id} fallback={offer.explanation} footer={`score ${offer.vendorScore}/100 · buyer tier ${offer.buyerTier}`} />
           {(receivable.state === "Funded" || receivable.state === "Repaid") && (
             <div className="mt-4">
               <AutoPayStatus receivable={receivable} />

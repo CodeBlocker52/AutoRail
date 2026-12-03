@@ -11,6 +11,7 @@ import { TokenInput } from "@/components/ui/TokenInput";
 import { TxStatus } from "@/components/ui/TxStatus";
 import { FaucetHint } from "@/components/autorail/FaucetHint";
 import { InvoicesTable } from "@/components/autorail/InvoicesTable";
+import { AiExplanation } from "@/components/autorail/AiExplanation";
 import { VaultUtilisationChart } from "@/components/autorail/Charts";
 
 export function LendView() {
@@ -152,6 +153,17 @@ export function LendView() {
       <Card>
         <CardHeader title="Active advances" eyebrow="Backed by lab-confirmed invoices" />
         {receivables.isLoading ? <SkeletonRows /> : active.length ? <InvoicesTable items={active} counterparty="seller" /> : <EmptyState title="No active advances">Advances appear here once the underwriter funds a confirmed invoice.</EmptyState>}
+        {active.length > 0 && (
+          <div className="mt-5 space-y-3 border-t border-line pt-4">
+            <h3 className="text-[14.5px] font-semibold text-ink">Why these terms</h3>
+            {active.slice(0, 3).map((r) => (
+              <div key={r.id}>
+                <p className="mb-1.5 font-mono text-[11.5px] text-muted">{r.invoiceNumber}</p>
+                <AiExplanation receivableId={r.id} />
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
     </div>
   );
