@@ -92,7 +92,7 @@ export function mapOpenAiError(e: unknown): LlmUnavailable {
   if (e instanceof OpenAI.APIError) {
     const msg = (e as { error?: { message?: string } }).error?.message;
     // the provider rejected the model's own malformed tool call (Groq: tool_use_failed): a tool-calling failure, not an outage
-    if (e.status === 400 && /tool call|tool_use_failed|parse tool|function call/i.test(`${msg ?? ""} ${e.message}`)) {
+    if (e.status === 400 && /tool call|tool_use_failed|parse tool|function call|call a function|failed_generation/i.test(`${msg ?? ""} ${e.message}`)) {
       return new LlmUnavailable("BadOutput", `The model produced a malformed tool call${msg ? `: ${String(msg).slice(0, 120)}` : "."}`);
     }
     return new LlmUnavailable("ApiError", `Model API error ${e.status}${msg ? `: ${String(msg).slice(0, 160)}` : "."}`);

@@ -150,7 +150,15 @@ async function main() {
   }
   if (WITH_POOL) {
     try {
-      const h = (await (await fetch(`${APP}/api/health`)).json()) as { agents?: { pool?: { configured: boolean; jobWallet?: Address; closed?: boolean } } };
+      // protected Vercel previews: send the automation bypass secret if web/.env.local has one
+      const bypass = (() => {
+        try {
+          return readFileSync(join(__dirname, "../../.env.local"), "utf8").match(/^VERCEL_AUTOMATION_BYPASS_SECRET=["']?([^"'\n]+)/m)?.[1]?.trim();
+        } catch {
+          return undefined;
+        }
+      })();
+      const h = (await (await fetch(`${APP}/api/health`, { headers: bypass ? { "x-vercel-protection-bypass": bypass } : {} })).json()) as { agents?: { pool?: { configured: boolean; jobWallet?: Address; closed?: boolean } } };
       const pool = h.agents?.pool;
       if (pool?.configured && pool.jobWallet && !pool.closed) needs.push(["AI agent pool", pool.jobWallet, AGENT_POOL_TARGET - (await usd(pool.jobWallet))]);
       else console.log(`  AI agent pool: not set up yet at ${APP} (the first agent run creates it)`);

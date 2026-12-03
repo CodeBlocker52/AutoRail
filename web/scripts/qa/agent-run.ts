@@ -35,7 +35,12 @@ export interface RunResult {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function runAgent(base: string, scenario: string, mode: string, opts: { quiet?: boolean; ip?: string; profile?: string } = {}): Promise<RunResult> {
-  const headers = { "content-type": "application/json", ...(opts.ip ? { "x-vercel-forwarded-for": opts.ip } : {}) };
+  const headers = {
+    "content-type": "application/json",
+    ...(opts.ip ? { "x-vercel-forwarded-for": opts.ip } : {}),
+    // protected Vercel previews (Protection Bypass for Automation)
+    ...(process.env.VERCEL_AUTOMATION_BYPASS_SECRET ? { "x-vercel-protection-bypass": process.env.VERCEL_AUTOMATION_BYPASS_SECRET } : {}),
+  };
   const t0 = Date.now();
   let res = await fetch(`${base}/api/agents/runs`, { method: "POST", headers, body: JSON.stringify({ scenario, mode, profile: opts.profile }) });
   let body = (await res.json()) as Record<string, unknown>;
