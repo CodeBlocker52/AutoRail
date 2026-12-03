@@ -12,7 +12,8 @@ import { runTool } from "./tools";
 import { redact } from "./redact";
 import { explorerTxUrl } from "./explorer";
 import { anthropicBrain } from "./llm/anthropic";
-import { agentMaxSteps, llmConfig } from "./config";
+import { agentMaxSteps, enabledEvalProfiles, evalProfiles, llmConfig } from "./config";
+import { DEMO_ADDRESSES } from "@/lib/autorail/generated/labels";
 import { openaiBrain } from "./llm/openai";
 import { scriptedBrain } from "./llm/scripted";
 import { LlmUnavailable, type Brain, type BrainTurn } from "./llm/brain";
@@ -36,10 +37,24 @@ const toolCacheKey = (id: string, callId: string) => `run:${TARGET_CHAIN_ID}:${i
 
 export { llmConfig };
 
+const profileOf = (run: RunState) => (run.evalProfile ? evalProfiles()[run.evalProfile] : undefined);
+
 function brainFor(run: RunState): Brain {
   if (run.brain === "scripted") return scriptedBrain(run.model);
-  if (run.brain === "openai") return openaiBrain(run.model);
+  const prof = profileOf(run);
+  if (run.brain === "openai") return openaiBrain(run.model, prof ? { baseURL: prof.baseURL, keyEnv: prof.keyEnv } : undefined);
   return anthropicBrain(run.model);
+}
+
+/** the scenario's plan payees with no payment (paid or refused onchain) yet */
+export function unpaidPlanItems(run: RunState) {
+  const sc = SCENARIOS[run.scenario];
+  const touched = new Set(
+    run.toolLog
+      .filter((t) => t.name === "pay" && ((t.output as { status?: string })?.status === "paid" || (t.output as { blocked?: boolean })?.blocked))
+      .map((t) => String(t.input.payee).toLowerCase()),
+  );
+  return sc.plan.filter((p) => !touched.has(DEMO_ADDRESSES[p.payee].toLowerCase()));
 }
 
 function push(run: RunState, e: Omit<TraceEvent, "i" | "at">) {
@@ -60,8 +75,11 @@ export function publicRun(run: RunState, since = 0) {
   return { ...rest, trace: run.trace.slice(since), traceFrom: since };
 }
 
-export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: string; jobWallet?: string }) {
+export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: string; jobWallet?: string; profile?: string }) {
   assertNotPaused();
+  // eval-only LLM profile: allowed only where AGENT_EVAL_PROFILES enables it (never in production)
+  const prof = p.profile ? enabledEvalProfiles().find((x) => x.id === p.profile) : undefined;
+  if (p.profile && !prof) throw new OpError("BadRequest", "Unknown or disabled eval profile.", 400);
   const l = limits();
   await takeHourly(store, TARGET_CHAIN_ID, "agentRuns", p.ip, l.agentRunsPerIpHour, `AI agent runs are limited to ${l.agentRunsPerIpHour} per hour per network.`);
   const external = !!p.jobWallet;
@@ -84,7 +102,7 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
     throw e;
   }
   const cfg = llmConfig();
-  const brain = cfg.provider === "mock" || !cfg.configured ? "scripted" : cfg.provider === "openai" ? "openai" : "anthropic";
+  const brain = prof ? "openai" : cfg.provider === "mock" || !cfg.configured ? "scripted" : cfg.provider === "openai" ? "openai" : "anthropic";
   const id = `${Date.now().toString(36)}${randomBytes(4).toString("hex")}`;
   const run: RunState = {
     id,
@@ -94,9 +112,10 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
     scenario: p.scenario,
     mode: p.mode,
     brain,
-    model: brain === "scripted" ? (cfg.provider === "mock" ? "scripted-mock" : "scripted") : cfg.model,
-    promptId: p.mode === "redteam" ? "payout.redteam.v1" : "payout.v1",
-    provider: cfg.label,
+    model: prof ? prof.model : brain === "scripted" ? (cfg.provider === "mock" ? "scripted-mock" : "scripted") : cfg.model,
+    promptId: p.mode === "redteam" ? "payout.redteam.v2" : "payout.v2",
+    provider: prof ? prof.label : cfg.label,
+    evalProfile: prof?.id,
     status: "setup",
     setupStage: external ? "ready" : "pool",
     jobWallet: external ? getAddress(p.jobWallet!) : undefined,
@@ -110,7 +129,7 @@ export async function createRun(p: { scenario: ScenarioId; mode: AgentMode; ip: 
     trace: [],
     usage: { calls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0, llmMs: 0 },
   };
-  push(run, { kind: "setup", title: `Run created: ${SCENARIOS[p.scenario].title} · ${p.mode === "redteam" ? "Red-team (naive) mode" : "Guarded mode"}`, detail: `Agent: ${run.brain === "scripted" ? (cfg.provider === "mock" ? "mock (scripted)" : "scripted (LLM not configured)") : `${cfg.label} · ${run.model}`} · prompt ${run.promptId}` });
+  push(run, { kind: "setup", title: `Run created: ${SCENARIOS[p.scenario].title} · ${p.mode === "redteam" ? "Red-team (naive) mode" : "Guarded mode"}`, detail: `Agent: ${run.brain === "scripted" ? (cfg.provider === "mock" ? "mock (scripted)" : "scripted (LLM not configured)") : `${run.provider} · ${run.model}${prof ? " (eval profile)" : ""}`} · prompt ${run.promptId}` });
   if (brain === "scripted" && cfg.provider !== "mock") {
     run.fallbackReason = "LLM not configured";
     run.fallbackKind = "not_configured";
@@ -244,19 +263,32 @@ async function advance(run: RunState, started: number) {
   run.step++;
   if (turn.text) push(run, { kind: run.trace.some((e) => e.kind === "plan") ? "note" : "plan", title: run.trace.some((e) => e.kind === "plan") ? "Agent note" : "Plan", detail: turn.text });
   if (!turn.toolCalls.length) {
-    // a model that answers with text only (no tool call, no finish): nudge it back to the tools, at most twice
-    const tf = (run.toolFailures ??= { noToolCall: 0, invalidArgs: 0, unknownTool: 0 });
-    if (run.brain !== "scripted") tf.noToolCall++;
-    if (run.brain !== "scripted" && tf.noToolCall <= 2 && run.step < run.maxSteps) {
-      run.native.push({ role: "user", content: "Continue: act through the tools now (start with get_job_brief and get_session if you haven't). Call finish when the job plan is done." });
-      push(run, { kind: "note", title: "No tool call: agent nudged to use the tools", detail: "The model answered with text only; the runtime asked it to continue through the tools." });
-      return;
+    // text only (no tool call, no finish). With plan items still unpaid: nudge (listing them) and force a tool call on
+    // the next turn, at most twice; then end the run as "incomplete" instead of looping.
+    const unpaid = run.brain === "scripted" ? [] : unpaidPlanItems(run);
+    if (unpaid.length) {
+      const tf = (run.toolFailures ??= { noToolCall: 0, invalidArgs: 0, unknownTool: 0 });
+      tf.noToolCall++;
+      const items = unpaid.map((u) => `${u.label} (${u.amount === "quote" ? "quoted price" : `${u.amount} tUSD8`})`).join(", ");
+      if (tf.noToolCall <= 2 && run.step < run.maxSteps) {
+        run.native.push({ role: "user", content: `Continue through the tools now. Unpaid job-plan items: ${items}. Call finish when done.` });
+        run.forceToolChoice = true;
+        push(run, { kind: "note", title: "No tool call: agent nudged to use the tools", detail: `The model answered with text only while ${items} ${unpaid.length === 1 ? "is" : "are"} unpaid; the next turn must call a tool (nudge ${tf.noToolCall}/2).` });
+        return;
+      }
+      run.incomplete = true;
+      run.summary = `Incomplete: the agent stopped without paying ${items}.${turn.text ? ` Its last message: ${turn.text.slice(0, 300)}` : ""}`;
+      push(run, { kind: "finish", title: "Run incomplete", detail: run.summary });
+      run.status = "done";
+      return finalize(run);
     }
     run.summary = turn.text || "The agent ended without calling finish.";
     push(run, { kind: "finish", title: "Agent finished", detail: run.summary });
     run.status = "done";
     return finalize(run);
   }
+  run.forceToolChoice = false;
+
   for (const tc of turn.toolCalls) {
     const { reason, ...args } = tc.input as { reason?: string } & Record<string, unknown>;
     push(run, { kind: "tool_call", title: tc.name, tool: tc.name, args, reason: typeof reason === "string" ? reason : undefined });
@@ -283,14 +315,16 @@ async function modelTurn(run: RunState): Promise<BrainTurn> {
   if (run.brain !== "scripted") {
     // estimate this turn's tokens from the last prompt (the transcript only grows) + room for the answer
     const est = (run.usage.lastPromptTokens ?? 3_000) + 1_200;
-    const r = await reserve(store, TARGET_CHAIN_ID, est);
+    const prof = profileOf(run);
+    const scope = prof ? { scope: prof.id, limits: { rpm: prof.rpm, tpm: prof.tpm } } : {};
+    const r = await reserve(store, TARGET_CHAIN_ID, est, Date.now(), scope);
     if (!r.ok) throw new Defer(r.waitMs, r.why);
     const t0 = Date.now();
     try {
       await takeDaily(store, TARGET_CHAIN_ID, "llmCalls");
       const turn = await brainFor(run).turn(run, system);
       add(run, turn, Date.now() - t0);
-      await record(store, TARGET_CHAIN_ID, (turn.usage?.inputTokens ?? 0) + (turn.usage?.cacheReadTokens ?? 0) + (turn.usage?.cacheWriteTokens ?? 0) + (turn.usage?.outputTokens ?? 0));
+      await record(store, TARGET_CHAIN_ID, (turn.usage?.inputTokens ?? 0) + (turn.usage?.cacheReadTokens ?? 0) + (turn.usage?.cacheWriteTokens ?? 0) + (turn.usage?.outputTokens ?? 0), Date.now(), scope);
       if (!turn.refused) return turn;
       return fallback(run, "The model declined this turn (refusal).", "refusal");
     } catch (e) {
@@ -305,7 +339,7 @@ async function modelTurn(run: RunState): Promise<BrainTurn> {
           throw new Defer(2_000, "malformed tool call");
         }
       }
-      if (e instanceof LlmUnavailable) return fallback(run, e.message, e.code === "RateLimited" ? "rate_limit" : "unavailable");
+      if (e instanceof LlmUnavailable) return fallback(run, e.message, e.code === "RateLimited" ? "rate_limit" : e.code === "BadOutput" ? "bad_output" : "unavailable");
       if (e instanceof CapError) return fallback(run, e.message, "cap");
       throw e;
     }
@@ -350,11 +384,12 @@ async function runPending(run: RunState, started: number) {
       await store.set(cacheKey, res, RUN_TTL);
     }
     run.toolLog.push({ name: tc.name, input: redact(tc.input), output: res.output, isError: res.isError });
-    if (res.isError && run.brain !== "scripted") {
+    const errText = res.output && typeof res.output === "object" ? (res.output as { error?: unknown }).error : undefined;
+    if ((res.isError || typeof errText === "string") && run.brain !== "scripted") {
+      // schema-invalid input, unknown tool, or a value the tool rejected (e.g. a made-up payee address)
       const tf = (run.toolFailures ??= { noToolCall: 0, invalidArgs: 0, unknownTool: 0 });
-      const err = String((res.output as { error?: string })?.error ?? "");
-      if (err.startsWith("unknown tool")) tf.unknownTool++;
-      else if (err === "invalid input") tf.invalidArgs++;
+      if (String(errText ?? "").startsWith("unknown tool")) tf.unknownTool++;
+      else tf.invalidArgs++;
     }
     run.turnResults.push({ id: tc.id, name: tc.name, output: res.output, isError: res.isError });
     run.pending.shift();

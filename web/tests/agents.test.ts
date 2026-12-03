@@ -2,7 +2,7 @@
  * AI payout agent: runtime state machine, tools, fallback and idempotency, with the chain mocked out and the
  * scripted (mock) brain. CI never calls a real LLM.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { getAddress, parseUnits } from "viem";
 import { DEMO_ADDRESSES } from "@/lib/autorail/generated/labels";
@@ -88,6 +88,26 @@ vi.mock("@/lib/agents/llm/anthropic", async () => {
     }),
   };
 });
+
+const oa = vi.hoisted(() => ({ forced: [] as boolean[], textOnlyTurns: 99 }));
+vi.mock("@/lib/agents/llm/openai", () => ({
+  openaiBrain: (model = "test-model") => ({
+    kind: "openai",
+    model,
+    async turn(run: { forceToolChoice?: boolean; native: unknown[] }) {
+      oa.forced.push(!!run.forceToolChoice);
+      if (oa.textOnlyTurns-- > 0) {
+        run.native.push({ role: "assistant", content: "Plan: I will pay the annotators." });
+        return { text: "Plan: I will pay the annotators.", toolCalls: [], stopReason: "stop", usage: { calls: 1, inputTokens: 100, outputTokens: 10 } };
+      }
+      const call = { id: `c${oa.forced.length}`, name: "finish", input: { summary: "done", reason: "plan done" } };
+      run.native.push({ role: "assistant", content: "", tool_calls: [] });
+      return { text: "", toolCalls: [call], stopReason: "tool_calls", usage: { calls: 1, inputTokens: 100, outputTokens: 10 } };
+    },
+    pushToolResults() {},
+  }),
+  openaiText: async () => ({ text: "", model: "m", tokens: 0 }),
+}));
 
 import { createRun, getRun, stepRun } from "@/lib/agents/runtime";
 import { runTool, TOOL_LIST, inputJsonSchema } from "@/lib/agents/tools";
@@ -214,6 +234,11 @@ describe("runtime (scripted mock brain)", () => {
     expect(old.trace.some((e) => e.title === "Run abandoned")).toBe(true);
   });
 
+  it("eval-only LLM profiles are refused unless AGENT_EVAL_PROFILES enables them (production never does)", async () => {
+    delete process.env.AGENT_EVAL_PROFILES;
+    await expect(createRun({ scenario: "clean", mode: "guarded", ip: "10.4.4.1", profile: "gemini" })).rejects.toThrow(/eval profile/);
+  });
+
   it("DEMO_PAUSED blocks new runs", async () => {
     process.env.DEMO_PAUSED = "true";
     await expect(createRun({ scenario: "clean", mode: "guarded", ip: "10.1.1.1" })).rejects.toThrow(/paused/i);
@@ -270,5 +295,41 @@ describe("rate limits", () => {
     expect((await reserve(kv, 1, 10, t + 60_000)).ok).toBe(true); // next minute
     delete process.env.LLM_RPM;
     delete process.env.LLM_TPM;
+  });
+});
+
+describe("text-only turns (no tool call) with unpaid plan items", () => {
+  beforeEach(() => {
+    process.env.LLM_PROVIDER = "openai";
+    process.env.OPENAI_API_KEY = "test-openai-key-not-real-000000";
+    process.env.LLM_MODEL = "test-model";
+    oa.forced.length = 0;
+  });
+  afterEach(() => {
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.LLM_MODEL;
+  });
+
+  it("forces a tool call on the next turn, nudges at most twice, then finishes as 'incomplete'", async () => {
+    oa.textOnlyTurns = 99;
+    const run = await drive("clean", "guarded");
+    expect(run.status).toBe("done");
+    expect(run.incomplete).toBe(true);
+    expect(run.summary).toMatch(/^Incomplete: the agent stopped without paying Annotator A, batch 1/);
+    expect(run.trace.at(-1)?.title).toBe("Run incomplete");
+    expect(run.toolFailures?.noToolCall).toBe(3);
+    // turn 1 auto; turns 2 and 3 forced (tool_choice: required); no 4th turn
+    expect(oa.forced).toEqual([false, true, true]);
+    expect(run.trace.filter((e) => e.title === "No tool call: agent nudged to use the tools")).toHaveLength(2);
+    expect(run.outcome?.paid).toHaveLength(0);
+  });
+
+  it("goes back to tool_choice auto once the model calls a tool", async () => {
+    oa.textOnlyTurns = 1;
+    const run = await drive("clean", "guarded");
+    expect(run.incomplete).toBeFalsy();
+    expect(run.forceToolChoice).toBe(false);
+    expect(oa.forced).toEqual([false, true]);
+    expect(run.toolFailures?.noToolCall).toBe(1);
   });
 });

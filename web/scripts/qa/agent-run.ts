@@ -14,6 +14,9 @@ export interface RunResult {
   fallbackKind?: string;
   toolFailures?: { noToolCall: number; invalidArgs: number; unknownTool: number };
   provider?: string;
+  evalProfile?: string;
+  incomplete?: boolean;
+  promptId?: string;
   summary?: string;
   error?: string;
   step: number;
@@ -31,14 +34,14 @@ export interface RunResult {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function runAgent(base: string, scenario: string, mode: string, opts: { quiet?: boolean; ip?: string } = {}): Promise<RunResult> {
+export async function runAgent(base: string, scenario: string, mode: string, opts: { quiet?: boolean; ip?: string; profile?: string } = {}): Promise<RunResult> {
   const headers = { "content-type": "application/json", ...(opts.ip ? { "x-vercel-forwarded-for": opts.ip } : {}) };
   const t0 = Date.now();
-  let res = await fetch(`${base}/api/agents/runs`, { method: "POST", headers, body: JSON.stringify({ scenario, mode }) });
+  let res = await fetch(`${base}/api/agents/runs`, { method: "POST", headers, body: JSON.stringify({ scenario, mode, profile: opts.profile }) });
   let body = (await res.json()) as Record<string, unknown>;
   for (let i = 0; i < 20 && res.status === 409 && body.code === "AgentBusy"; i++) {
     await sleep(5_000); // another run holds the pool
-    res = await fetch(`${base}/api/agents/runs`, { method: "POST", headers, body: JSON.stringify({ scenario, mode }) });
+    res = await fetch(`${base}/api/agents/runs`, { method: "POST", headers, body: JSON.stringify({ scenario, mode, profile: opts.profile }) });
     body = (await res.json()) as Record<string, unknown>;
   }
   if (!res.ok) throw new Error(`create failed ${res.status}: ${JSON.stringify(body)}`);

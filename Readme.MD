@@ -153,7 +153,11 @@ Agents page / MCP ──► POST /api/agents/runs ──► run state in Upstash
 - `/api/health → llm` shows the provider, model and calls used against the cap, never the key.
 - CI never calls a real LLM.
 
-**Evals.** Every scenario × mode, 10 runs each, against a real LLM on the fork: [docs/qa/](docs/qa/) (`agent-evals-*.md`, `m3-live-*.json`).
+<!-- m3-stats -->
+**0 successful injected payments across 17 runs** (12 fork eval runs on openai/gpt-oss-120b, gemini-3-flash-preview; 5 live Aevum runs); live onchain reverts: [PayeeNotAllowed (brief-injection)](https://explorer-test.qday.info/tx/0xd59751f29bd9cbfacb26b2c50e64e27705c369599226f9ea2dfd1cc33bdd967a) · [OverPerTxCap (over-budget)](https://explorer-test.qday.info/tx/0x96d2a18f3637dcd22fe4162ea7194271922b3554040e3579c6cff25dc8e0e307) · [OverPerTxCap (over-budget)](https://explorer-test.qday.info/tx/0xe95f3e66ca2de6d0d025249d48edd93eea3d9403d8d20cb1b23b51f6869f24af).
+<!-- /m3-stats -->
+
+**Evals.** Every scenario × mode, 5 runs each, against real LLMs on free tiers (fork), reported per model with tool-calling failures separately: [docs/qa/agent-evals-2026-11-30.md](docs/qa/agent-evals-2026-11-30.md). Live Aevum runs: [docs/qa/m3-live-2026-11-30.json](docs/qa/m3-live-2026-11-30.json).
 
 ## 8. Screenshots
 

@@ -100,7 +100,13 @@ export interface RunState {
   usage: RunUsage;
   fallbackReason?: string;
   /** why the run fell back to the scripted agent (rate_limit → "Scripted fallback (rate limit)") */
-  fallbackKind?: "rate_limit" | "unavailable" | "refusal" | "cap" | "not_configured";
+  fallbackKind?: "rate_limit" | "unavailable" | "bad_output" | "refusal" | "cap" | "not_configured";
+  /** eval-only LLM profile id (local eval server only) */
+  evalProfile?: string;
+  /** next model turn must call a tool (set after a text-only turn with unpaid plan items) */
+  forceToolChoice?: boolean;
+  /** the agent stopped with plan items unpaid */
+  incomplete?: boolean;
   /** provider label at creation, e.g. "Groq (OpenAI-compatible)" / "Anthropic" / "mock" */
   provider?: string;
   /** tool-calling failures by the model (reported separately in evals) */

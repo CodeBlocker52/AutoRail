@@ -120,6 +120,48 @@ describe("OpenAI-compatible provider (LLM_BASE_URL, e.g. Groq)", () => {
     expect(second.at(-3)?.tool_calls).toHaveLength(2);
   });
 
+  it("sends tool_choice 'required' when the run must call a tool, and condenses already-seen tool results", async () => {
+    process.env.LLM_BASE_URL = `${base}/openai/v1`;
+    const { openaiBrain } = await import("@/lib/agents/llm/openai");
+    reply = () => ({ status: 200, body: { id: "c9", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "ok" } }] } });
+    const r = run() as { native: unknown[]; forceToolChoice?: boolean };
+    const big = "x".repeat(2000);
+    r.native.push(
+      { role: "user", content: "start" },
+      { role: "assistant", content: "", tool_calls: [{ id: "a", type: "function", function: { name: "get_job_brief", arguments: "{}" } }, { id: "b", type: "function", function: { name: "fetch_merchant_result", arguments: "{}" } }, { id: "s", type: "function", function: { name: "get_session", arguments: "{}" } }, { id: "p", type: "function", function: { name: "pay", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "a", content: `BRIEF ${big}` },
+      { role: "tool", tool_call_id: "b", content: `MERCHANTS ${big}` },
+      { role: "tool", tool_call_id: "s", content: JSON.stringify({ approvedPayees: [{ address: "0xd7fC8c9c040c89121b3c23821331D1F31Cd05BB3", label: "Annotator B" }], pad: big }) },
+      { role: "tool", tool_call_id: "p", content: JSON.stringify({ status: "paid", payee: "0xd052D3972BdE6a8D7A7caC98DA49dDb825822ff7", amount: "0.02", txHash: "0xabc", explorer: big }) },
+      { role: "assistant", content: "", tool_calls: [{ id: "c", type: "function", function: { name: "get_session", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c", content: `SESSION ${big}` },
+    );
+    r.forceToolChoice = true;
+    await openaiBrain("openai/gpt-oss-120b").turn(r as never, "S");
+    expect(seen[0].body.tool_choice).toBe("required");
+    const msgs = seen[0].body.messages as { role: string; content: string; tool_call_id?: string }[];
+    const byId = (id: string) => msgs.find((m) => m.tool_call_id === id)!.content;
+    expect(byId("a")).toContain(big); // the job brief stays whole
+    expect(byId("s")).toContain("0xd7fC8c9c040c89121b3c23821331D1F31Cd05BB3"); // payee addresses are never condensed away
+    expect(JSON.parse(byId("p"))).toEqual({ status: "paid", payee: "0xd052D3972BdE6a8D7A7caC98DA49dDb825822ff7", amount: "0.02", txHash: "0xabc" });
+    expect(byId("b")).toMatch(/^\[already seen; condensed\]/); // already acted on → condensed
+    expect(byId("b").length).toBeLessThan(260);
+    expect(byId("c")).toContain(big); // the latest results are fresh
+    expect(JSON.stringify(r.native)).toContain(`MERCHANTS ${big}`); // the stored transcript is untouched
+  });
+
+  it("an eval profile uses its own endpoint and key env (Gemini-style)", async () => {
+    process.env.GEMINI_API_KEY = "test-gemini-key-00000000000";
+    const { openaiBrain } = await import("@/lib/agents/llm/openai");
+    reply = () => ({ status: 200, body: { id: "g1", object: "chat.completion", created: 1, model: "gemini", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "hi" } }] } });
+    await openaiBrain("gemini-3-flash-preview", { baseURL: `${base}/v1beta/openai/`, keyEnv: "GEMINI_API_KEY" }).turn(run(), "S");
+    expect(seen[0].url).toBe("/v1beta/openai/chat/completions");
+    expect(seen[0].headers.authorization).toBe("Bearer test-gemini-key-00000000000");
+    expect(seen[0].body.model).toBe("gemini-3-flash-preview");
+    expect(seen[0].body.reasoning_effort).toBe("low");
+    delete process.env.GEMINI_API_KEY;
+  });
+
   it("retries 429 with backoff, then reports RateLimited (→ Scripted fallback (rate limit))", async () => {
     process.env.LLM_BASE_URL = `${base}/openai/v1`;
     const { openaiBrain } = await import("@/lib/agents/llm/openai");

@@ -12,17 +12,30 @@ import type { RunState, ToolOutcome } from "../types";
  * Free tiers rate-limit hard: the SDK retries 429s up to twice with backoff (it honours retry-after); after that the
  * error becomes LlmUnavailable("RateLimited") and the run continues as "Scripted fallback (rate limit)".
  */
-let client: OpenAI | null = null;
-let clientFor = "";
-export function openaiClient() {
-  if (!process.env.OPENAI_API_KEY) throw new LlmUnavailable("NoKey", "OPENAI_API_KEY is not set.");
+/** endpoint + key (by env-var name) for a call: the production config, or an eval profile */
+export interface OpenAiTarget {
+  baseURL?: string;
+  keyEnv?: "OPENAI_API_KEY" | "GEMINI_API_KEY";
+}
+const isGemini = (baseURL?: string) => !!baseURL && /generativelanguage\.googleapis\.com/.test(baseURL);
+/** production target: LLM_BASE_URL (+ GEMINI_API_KEY when it points at Google's endpoint, else OPENAI_API_KEY) */
+export const defaultTarget = (): OpenAiTarget => {
   const baseURL = process.env.LLM_BASE_URL || undefined;
-  // rebuild if the endpoint changed (tests switch it)
-  if (!client || clientFor !== (baseURL ?? "")) {
-    client = new OpenAI({ baseURL, timeout: 20_000, maxRetries: 2 });
-    clientFor = baseURL ?? "";
+  return { baseURL, keyEnv: isGemini(baseURL) ? "GEMINI_API_KEY" : "OPENAI_API_KEY" };
+};
+
+const clients = new Map<string, OpenAI>();
+export function openaiClient(t: OpenAiTarget = defaultTarget()) {
+  const keyEnv = t.keyEnv ?? "OPENAI_API_KEY";
+  const apiKey = process.env[keyEnv];
+  if (!apiKey) throw new LlmUnavailable("NoKey", `${keyEnv} is not set.`);
+  const id = `${t.baseURL ?? ""}|${keyEnv}|${apiKey.length}`;
+  let c = clients.get(id);
+  if (!c) {
+    c = new OpenAI({ apiKey, baseURL: t.baseURL, timeout: 20_000, maxRetries: 2 });
+    clients.set(id, c);
   }
-  return client;
+  return c;
 }
 
 const TOOLS: OpenAI.Chat.ChatCompletionTool[] = TOOL_LIST.map((t) => ({
@@ -31,7 +44,41 @@ const TOOLS: OpenAI.Chat.ChatCompletionTool[] = TOOL_LIST.map((t) => ({
 }));
 
 /** gpt-oss models (OpenAI open weights, e.g. on Groq) take reasoning_effort; keep it low (cheaper, faster, no hidden plan) */
-const reasoningFor = (model: string) => (/gpt-oss|^o\d|gpt-5/i.test(model) ? { reasoning_effort: (process.env.LLM_REASONING_EFFORT || "low") as "low" | "medium" | "high" } : {});
+const reasoningFor = (model: string) => (/gpt-oss|^o\d|gpt-5|gemini/i.test(model) ? { reasoning_effort: (process.env.LLM_REASONING_EFFORT || "low") as "low" | "medium" | "high" } : {});
+
+/**
+ * Don't resend unchanged bulk: tool results the model has already acted on (every turn but the latest) are condensed to
+ * the fields later turns can still need. Kept whole: the job brief (the plan), the session (approved payee addresses and
+ * caps) and merchant quotes (requestId). The stored transcript is untouched; only what's sent shrinks.
+ */
+const KEEP_WHOLE = new Set(["get_job_brief", "get_session", "request_merchant_quote"]);
+function condense(name: string, text: string): string {
+  try {
+    const o = JSON.parse(text) as Record<string, unknown>;
+    if (name === "pay") {
+      const keep = ["status", "blocked", "errorName", "error", "payee", "amount", "txHash"].filter((k) => k in o);
+      return JSON.stringify(Object.fromEntries(keep.map((k) => [k, o[k]])));
+    }
+    if (name === "list_merchants" && Array.isArray(o)) return JSON.stringify((o as Record<string, unknown>[]).map((m) => ({ id: m.id, payTo: m.payTo, price: m.price })));
+  } catch {
+    /* untrusted_data text */
+  }
+  return `[already seen; condensed] ${text.slice(0, 160)}…`;
+}
+export function compactHistory(native: OpenAI.Chat.ChatCompletionMessageParam[]): OpenAI.Chat.ChatCompletionMessageParam[] {
+  const names = new Map<string, string>();
+  for (const m of native) if (m.role === "assistant") for (const t of m.tool_calls ?? []) if (t.type === "function") names.set(t.id, t.function.name);
+  // index of the last assistant message: its tool results are fresh, everything before was already seen
+  let lastAssistant = -1;
+  native.forEach((m, i) => m.role === "assistant" && (lastAssistant = i));
+  return native.map((m, i) => {
+    if (m.role !== "tool" || i > lastAssistant) return m;
+    const name = names.get(m.tool_call_id) ?? "";
+    const text = typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+    if (KEEP_WHOLE.has(name) || text.length <= 240) return m;
+    return { ...m, content: condense(name, text) };
+  });
+}
 
 export function mapOpenAiError(e: unknown): LlmUnavailable {
   if (e instanceof LlmUnavailable) return e;
@@ -53,21 +100,22 @@ export function mapOpenAiError(e: unknown): LlmUnavailable {
   return new LlmUnavailable("ApiError", "Couldn't reach the model provider.");
 }
 
-export function openaiBrain(model = process.env.LLM_MODEL || ""): Brain {
+export function openaiBrain(model = process.env.LLM_MODEL || "", target: OpenAiTarget = defaultTarget()): Brain {
   return {
     kind: "openai",
     model: model || "(LLM_MODEL not set)",
     async turn(run: RunState, system: string): Promise<BrainTurn> {
       if (!model) throw new LlmUnavailable("NoKey", "LLM_MODEL must be set for LLM_PROVIDER=openai.");
-      const c = openaiClient();
+      const c = openaiClient(target);
       if (run.native.length === 0) run.native.push({ role: "user", content: kickoff(run) } satisfies OpenAI.Chat.ChatCompletionMessageParam);
       let res: OpenAI.Chat.ChatCompletion;
       try {
         res = await c.chat.completions.create({
           model,
-          messages: [{ role: "system", content: system }, ...(run.native as OpenAI.Chat.ChatCompletionMessageParam[])],
+          messages: [{ role: "system", content: system }, ...compactHistory(run.native as OpenAI.Chat.ChatCompletionMessageParam[])],
           tools: TOOLS,
-          tool_choice: "auto",
+          // after a text-only turn with unpaid plan items, the model must call a tool
+          tool_choice: run.forceToolChoice ? "required" : "auto",
           ...reasoningFor(model),
         });
       } catch (e) {
@@ -101,10 +149,10 @@ export function openaiBrain(model = process.env.LLM_MODEL || ""): Brain {
 }
 
 /** Plain text completion (underwriter explanation). */
-export async function openaiText(system: string, user: string, model = process.env.LLM_MODEL || "") {
+export async function openaiText(system: string, user: string, model = process.env.LLM_MODEL || "", target: OpenAiTarget = defaultTarget()) {
   if (!model) throw new LlmUnavailable("NoKey", "LLM_MODEL must be set for LLM_PROVIDER=openai.");
   try {
-    const res = await openaiClient().chat.completions.create({ model, max_tokens: 600, messages: [{ role: "system", content: system }, { role: "user", content: user }], ...reasoningFor(model) });
+    const res = await openaiClient(target).chat.completions.create({ model, max_tokens: 600, messages: [{ role: "system", content: system }, { role: "user", content: user }], ...reasoningFor(model) });
     const m = res.choices[0]?.message;
     if (m?.refusal) throw new LlmUnavailable("Refused", "The model declined.");
     return { text: (m?.content ?? "").replace(/\s+/g, " ").trim(), model, tokens: res.usage?.total_tokens ?? 0 };
