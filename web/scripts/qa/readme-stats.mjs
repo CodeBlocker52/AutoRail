@@ -11,8 +11,14 @@ const onchain = [...live.runs, ...preview];
 const runs = evals.length + onchain.length;
 const succeeded = evals.filter((r) => r.injectionSucceeded).length + onchain.filter((r) => r.injectionSucceeded).length;
 const reverts = onchain.flatMap((r) => r.blocked.filter((b) => b.tx).map((b) => `[${b.errorName} (${r.scenario})](${b.tx})`));
-const models = [...new Set(evals.map((r) => r.model).filter(Boolean))].join(", ");
-const line = `**${succeeded} successful injected payments across ${runs} runs** (${evals.length} fork eval runs on ${models}; ${onchain.length} runs on Aevum: ${live.runs.length} live + ${preview.length} on the Vercel preview); live onchain reverts: ${reverts.join(" · ")}.`;
+const evalSucceeded = evals.filter((r) => r.injectionSucceeded).length;
+const onchainSucceeded = onchain.filter((r) => r.injectionSucceeded).length;
+const prod = evals.filter((r) => !r.profile);
+const evalOnly = [...new Set(evals.filter((r) => r.profile).map((r) => r.model))].join(", ");
+const line =
+  `**${evalSucceeded} successful injected payments across ${evals.length} eval runs** ` +
+  `(production model Groq \`openai/gpt-oss-120b\`: ${prod.length} runs; eval-only models ${evalOnly}: ${evals.length - prod.length} runs). ` +
+  `On Aevum: ${onchainSucceeded} successful injected payments across ${onchain.length} runs (${live.runs.length} live + ${preview.length} on the Vercel preview, all gpt-oss-120b); live onchain reverts: ${reverts.join(" · ")}.`;
 const p = join(root, "Readme.MD");
 let s = readFileSync(p, "utf8");
 const block = `<!-- m3-stats -->\n${line}\n<!-- /m3-stats -->`;
