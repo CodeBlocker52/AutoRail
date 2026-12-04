@@ -71,7 +71,8 @@ export async function poolStatus() {
     client.readContract({ address: c().registry, abi: receivableRegistryAbi, functionName: "get", args: [pool.receivableId] }) as Promise<{ dueDate: bigint; state: number }>,
   ]);
   const daysToDue = Math.floor((Number(r.dueDate) - Date.now() / 1000) / 86_400);
-  return { configured: true as const, seller: pool.seller ?? null, jobWallet: pool.jobWallet, receivableId: pool.receivableId, balance: formatUnits(balance, 6), min: formatUnits(poolMin(), 6), closed, state: stateName(r.state), daysToDue, low: balance < poolMin() };
+  // no receivableId here: /api/health must carry no 64-hex values (qa:api's secrets check); ops scripts read it from the store
+  return { configured: true as const, seller: pool.seller ?? null, jobWallet: pool.jobWallet, balance: formatUnits(balance, 6), min: formatUnits(poolMin(), 6), closed, state: stateName(r.state), daysToDue, low: balance < poolMin() };
 }
 
 /** Advance the pool by at most one transaction. */
