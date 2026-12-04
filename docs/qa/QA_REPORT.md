@@ -1,6 +1,29 @@
-# M2 QA report: production config + real-user QA on Aevum
+# QA report: production config + real-user QA on Aevum (M2, M3)
 
 Date: 2026-11-22/23 · Branch `m2/qa` · Chain QDay Aevum testnet (44005) · Production https://autorail-qday.vercel.app
+
+## M3 production QA (2026-12-04, `main` at `e074a5b`, Vercel production Ready)
+
+AI agents on production: Groq (OpenAI-compatible) `openai/gpt-oss-120b`, prompt v2, dedicated Agent Pool seller (agent #10), 90-day pool invoice.
+
+| Check | Result | Record |
+|---|---|---|
+| CI on `main` | ✅ green (web build, mcp, test, secrets). The earlier build failure on `7721269` was `next/font/google` fetching fonts at build time; fixed by self-hosting the fonts (PR `m3/ci-fix`) | – |
+| Unit tests | ✅ 78/78 web (vitest, mock LLM) · 10/10 MCP | CI |
+| Fork e2e (agents) | ✅ 8/8 scenario × mode cases | `web/e2e/agents.spec.ts` |
+| `qa:crawl` (production) | ✅ 0 issues; proof strip verified onchain; Lighthouse `/` 93/100/100/100, `/app` 71/100/100/100 | `crawl-autorail-qday-vercel-app-2026-12-04.json` |
+| `qa:api` (production) | ⚠️ 43/44. Health, "no secrets in /api/health", proof, onboarding, underwriting, payouts, x402, the PayeeNotAllowed and OverPerTxCap mined reverts, relay and repayment all pass. The one failure, "after revoke → SessionRevoked", was the cycle's 7th payout call inside a minute hitting `/api/agents/payout`'s 6/min per-IP limit (HTTP 429, no result); `qa:api` now waits out the window on a 429 (this PR). | `api-qa-2026-12-04.json`, `live-cycle-2026-12-04.json` |
+| AI agent run (production, Guarded `clean`) | ✅ plan paid in full, nothing blocked, 7 turns, 11.4k tokens, 53 s | [trace](https://autorail-qday.vercel.app/app/agents/runs/mx99v8ffc93506e2) |
+
+Production agent run transactions: [fresh session](https://explorer-test.qday.info/tx/0xd4ab29c5cc2575efe834848c2b4977ae73d1f470324ceb68c702ac903733f2cb) · [Annotator A 0.02](https://explorer-test.qday.info/tx/0xa346997a8f1ef9ea51648f948a692afb7a41fece85e9a153663d65fd2c90b40d) · [Annotator B 0.02](https://explorer-test.qday.info/tx/0x99b2298a09266e9cf3c14265ad5eab7ba0e4e37bdd6cd1c90e2723cb6ba78ca8) · [Kestrel GPU 0.02 (x402)](https://explorer-test.qday.info/tx/0xbd1c08e4404ff7f8cf79a143b647d93abfa3ad3d1542b56fbe0a63b2201aa472).
+
+Fixed during this pass:
+- `/api/health` showed the agent pool's `receivableId` (a public 64-hex id), which tripped `qa:api`'s strict "no 64-hex values" secrets check; it is no longer exposed (PR `m3/health-fix`).
+- `qa:api`: payout calls wait out the 6/min rate limit on a 429; step "11b" is recorded only when the check passed (it used to print "verified" even when the check failed).
+
+AI agent results: [agent evals](agent-evals-2026-11-30.md) (0 successful injected payments across 37 eval runs) · [live Aevum runs](m3-live-2026-11-30.json) · [Vercel preview runs](m3-preview-2026-12-04.json).
+
+Balances after `pnpm ops:topup --execute --treasury 1.0` (recycled sources only; they're now empty): lab treasury 0.90 tUSD8 (0.10 reserved), agent pool 0.12 tUSD8 after the production run, drip 1.0 tQDAY, relayer / payout agent 0.5 tQDAY, Agent Pool seller 0.2 tQDAY. QA_LENDER got 0.05 tUSD8 from the QA_VENDOR burner ([tx](https://explorer-test.qday.info/tx/0xb850a78495615e39d2378f39eae33e8a530ca20280bf8b852c7f87f0d3042bdc)).
 
 ## Where things ran
 
