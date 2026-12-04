@@ -304,7 +304,18 @@ async function main() {
 
   const A = getAddress(DEMO_ADDRESSES.ANNOTATOR_A), B = getAddress(DEMO_ADDRESSES.ANNOTATOR_B), GPU = getAddress(DEMO_ADDRESSES.MERCHANT), ROGUE = getAddress(DEMO_ADDRESSES.ROGUE);
   const runKey = `qa-m2-${Date.now()}`;
-  const pay = (lines: unknown[], k: string) => api("/api/agents/payout", { body: { jobWallet: jw, lines, idempotencyKey: `${runKey}:${k}` } });
+  // /api/agents/payout allows 6 calls per minute per IP; this cycle makes 7, so wait out the window on a 429 and retry
+  // (same idempotency key: a retry can never double-pay)
+  const pay = async (lines: unknown[], k: string) => {
+    const call = () => api("/api/agents/payout", { body: { jobWallet: jw, lines, idempotencyKey: `${runKey}:${k}` } });
+    let res = await call();
+    for (let i = 0; i < 2 && res.status === 429; i++) {
+      console.log(`  · payout ${k}: rate-limited (6/min per IP), waiting 61 s`);
+      await new Promise((r) => setTimeout(r, 61_000));
+      res = await call();
+    }
+    return res;
+  };
   const p1 = await pay([{ payee: A, amount: "20000", memo: keccak256(toHex(`${runKey}:A`)) }], "A");
   const p1b = await pay([{ payee: A, amount: "20000", memo: keccak256(toHex(`${runKey}:A`)) }], "A");
   const r1 = (p1.body.results as { hash: Hash; status: string }[])?.[0];
@@ -350,8 +361,10 @@ async function main() {
   step("11a Vendor revokes the session", "QA_VENDOR", "SessionKeyRevoked", rv.transactionHash);
   const ar = await pay([{ payee: A, amount: "5000", memo: keccak256(toHex("after-revoke")) }], "after-revoke");
   const rr = (ar.body.results as { hash: Hash; status: string; errorName?: string }[])?.[0];
-  check("payout", "after revoke → SessionRevoked (mined revert)", rr?.status === "blocked" && rr.errorName === "SessionRevoked", `${rr?.status} ${rr?.errorName}`, rr?.hash);
-  step("11b Payout after revoke blocked", "PAYOUT_SESSION", "mined revert SessionRevoked", rr?.hash);
+  const revokedOk = rr?.status === "blocked" && rr.errorName === "SessionRevoked";
+  check("payout", "after revoke → SessionRevoked (mined revert)", revokedOk, `HTTP ${ar.status} ${rr?.status} ${rr?.errorName}`, rr?.hash);
+  // only record the step as verified when it actually was
+  if (revokedOk) step("11b Payout after revoke blocked", "PAYOUT_SESSION", "mined revert SessionRevoked", rr?.hash);
 
   // ── G · relay rails ──
   const amount = 100_000n;

@@ -1,0 +1,148 @@
+{
+  "base": "https://autorail-qday.vercel.app",
+  "chainId": 44005,
+  "date": "2026-12-04T18:20:06.767Z",
+  "wallets": {
+    "QA_LENDER": "0xC0327E7A5804f518584Bb5650A206dc7958D0C01",
+    "QA_VENDOR": "0x3Cd8ad29Fc4da00930438549b78643cD98fa7C00",
+    "QA_LAB": "0x59Fb43d58fb8A99A989218E3A969F3969651b10F"
+  },
+  "agents": {
+    "vendor": 6,
+    "lab": 7
+  },
+  "receivableId": "0x90cadf9f1241f3991da38a34d25af93c6761a16e8a7e701f68714d78274139bf",
+  "jobWallet": "0xf02B44361002aD5B44ed378d5Cb43Ca34f0A2847",
+  "steps": [
+    {
+      "step": "1 Lender deposit (EIP-2612 permit)",
+      "actor": "QA_LENDER",
+      "tx": "0x80c078ae12c202e1a2dcaef35f8b859634ebd2df69762751eec8638466b0ce19",
+      "explorer": "https://explorer-test.qday.info/tx/0x80c078ae12c202e1a2dcaef35f8b859634ebd2df69762751eec8638466b0ce19",
+      "verified": "Deposit event; vault shares increased"
+    },
+    {
+      "step": "2 QA_VENDOR already onboarded",
+      "actor": "QA_VENDOR",
+      "verified": "isAgent(Seller) → #6"
+    },
+    {
+      "step": "3 QA_LAB already onboarded",
+      "actor": "QA_LAB",
+      "verified": "isAgent(Buyer) → #7"
+    },
+    {
+      "step": "QA_JUDGE already onboarded",
+      "actor": "QA_JUDGE",
+      "verified": "isAgent(Seller) true"
+    },
+    {
+      "step": "A1 Vendor funds the auto-confirmed Frontier Lab invoice",
+      "actor": "QA_VENDOR",
+      "tx": "0xbc7ac694a62ab1ed70a0ab8f26fcc58a6da47a7323afd82c9705b835333bcf42",
+      "explorer": "https://explorer-test.qday.info/tx/0xbc7ac694a62ab1ed70a0ab8f26fcc58a6da47a7323afd82c9705b835333bcf42",
+      "verified": "Funded"
+    },
+    {
+      "step": "A2 Frontier Lab auto-pays (EIP-3009 via /api/relay)",
+      "actor": "BUYER (lab treasury) + RELAYER",
+      "tx": "0x80be4e37459d83fca9e5b7befcc3af21000403bc9f669908ee0d1df34456798c",
+      "explorer": "https://explorer-test.qday.info/tx/0x80be4e37459d83fca9e5b7befcc3af21000403bc9f669908ee0d1df34456798c",
+      "verified": "Repaid; NewFeedback 100 for the vendor"
+    },
+    {
+      "step": "4 Vendor creates 0.10 invoice to QA_LAB's agent",
+      "actor": "QA_VENDOR",
+      "tx": "0xc22e74bae63f9f6d4a6d0918903f4b79d532ee4a174df4dbcb5775422fda8f0c",
+      "explorer": "https://explorer-test.qday.info/tx/0xc22e74bae63f9f6d4a6d0918903f4b79d532ee4a174df4dbcb5775422fda8f0c",
+      "verified": "ReceivableCreated 0x90cadf9f12…",
+      "data": {
+        "receivableId": "0x90cadf9f1241f3991da38a34d25af93c6761a16e8a7e701f68714d78274139bf"
+      }
+    },
+    {
+      "step": "5 Lab confirms (EIP-712, payee = router)",
+      "actor": "QA_LAB",
+      "tx": "0xf7fa11623b81f702e1a97e964ef90f3ff6e4649e89a8dfb4297c2b61e865d657",
+      "explorer": "https://explorer-test.qday.info/tx/0xf7fa11623b81f702e1a97e964ef90f3ff6e4649e89a8dfb4297c2b61e865d657",
+      "verified": "ReceivableConfirmed; state Confirmed"
+    },
+    {
+      "step": "6 /api/underwrite → signed Offer; vendor funds",
+      "actor": "UNDERWRITER + QA_VENDOR",
+      "tx": "0x44bc5d88ac4bb0b8057afca88f70bb02f193ff69c0bcb3cfb305a8da041f4b31",
+      "explorer": "https://explorer-test.qday.info/tx/0x44bc5d88ac4bb0b8057afca88f70bb02f193ff69c0bcb3cfb305a8da041f4b31",
+      "verified": "Funded 75000 → JobWallet 0xf02B44361002aD5B44ed378d5Cb43Ca34f0A2847",
+      "data": {
+        "band": "A",
+        "explanation": "Seller agent #6 has 5 on-time and 0 late repayments (ERC-8004: 5 feedback, average 100). The buyer is tier 1, and its signed confirmation names the Autorail router as payee, so the payment can't be redirected. That puts it in band A: up to 80% at a 1.5% fee, within a 4.00 tUSD8 seller limit. Offer: 0.075 tUSD8 over 60 days. Repaying on time raises the limit by 0.50."
+      }
+    },
+    {
+      "step": "7 Vendor grants the payout agent a session (0.03/payment, 0.07 total, 24h)",
+      "actor": "QA_VENDOR",
+      "tx": "0xf48bcaae6736736fccd1d16d2ddd9dda954a2b6496fd1c4826f0de5752919510",
+      "explorer": "https://explorer-test.qday.info/tx/0xf48bcaae6736736fccd1d16d2ddd9dda954a2b6496fd1c4826f0de5752919510",
+      "verified": "SessionGranted"
+    },
+    {
+      "step": "8a Payout agent pays Annotator A 0.02 (idempotent)",
+      "actor": "PAYOUT_SESSION via /api/agents/payout",
+      "tx": "0xb0d6c2794794510f621085905818f629aba7e1ce4e1e91cd7398913c0e6b985a",
+      "explorer": "https://explorer-test.qday.info/tx/0xb0d6c2794794510f621085905818f629aba7e1ce4e1e91cd7398913c0e6b985a",
+      "verified": "Paid; second call returned the same hash"
+    },
+    {
+      "step": "8b Payout agent pays Annotator B 0.02",
+      "actor": "PAYOUT_SESSION via /api/agents/payout",
+      "tx": "0x30abbfb7e27a37c1684b0fc7007d81486f344e0694ca10064c238864cc01c808",
+      "explorer": "https://explorer-test.qday.info/tx/0x30abbfb7e27a37c1684b0fc7007d81486f344e0694ca10064c238864cc01c808",
+      "verified": "Paid (paid)"
+    },
+    {
+      "step": "8c x402: 402 → JobWallet pays merchant 0.02 (memo = requestId) → 200",
+      "actor": "PAYOUT_SESSION + /api/merchant/gpu",
+      "tx": "0x0d4965dd9de7ea39e347382bec6a22bd4d097a81376d0375713d6b7495270723",
+      "explorer": "https://explorer-test.qday.info/tx/0x0d4965dd9de7ea39e347382bec6a22bd4d097a81376d0375713d6b7495270723",
+      "verified": "served s3://kestrel-gpu/results/c0dde0f9.tar"
+    },
+    {
+      "step": "9 Prompt-injected payee blocked onchain",
+      "actor": "PAYOUT_SESSION",
+      "tx": "0x76c04f125a2be25874b7ca60f7837bd2406ffe5d6eb040ef0f0dc2757d7f7a10",
+      "explorer": "https://explorer-test.qday.info/tx/0x76c04f125a2be25874b7ca60f7837bd2406ffe5d6eb040ef0f0dc2757d7f7a10",
+      "verified": "mined revert PayeeNotAllowed"
+    },
+    {
+      "step": "10 Over-cap payment blocked",
+      "actor": "PAYOUT_SESSION",
+      "tx": "0x11021b873cc432d03da9b7b1d3cb2086d59799acdb664c98f0385f97e3907a18",
+      "explorer": "https://explorer-test.qday.info/tx/0x11021b873cc432d03da9b7b1d3cb2086d59799acdb664c98f0385f97e3907a18",
+      "verified": "mined revert OverPerTxCap"
+    },
+    {
+      "step": "11a Vendor revokes the session",
+      "actor": "QA_VENDOR",
+      "tx": "0xa7fe68a782849fe3f1af05a94e945cd2738397234f604f308e02ca422c3abcc2",
+      "explorer": "https://explorer-test.qday.info/tx/0xa7fe68a782849fe3f1af05a94e945cd2738397234f604f308e02ca422c3abcc2",
+      "verified": "SessionKeyRevoked"
+    },
+    {
+      "step": "11b Payout after revoke blocked",
+      "actor": "PAYOUT_SESSION",
+      "verified": "mined revert SessionRevoked"
+    },
+    {
+      "step": "12 Lab pays gasless (EIP-3009) via /api/relay; lenders first; ERC-8004 feedback",
+      "actor": "QA_LAB + RELAYER",
+      "tx": "0x7560cf8fcd9e90c2d9c6d4728ba475f7d4f2fdd0daceeea8db7508da05040d55",
+      "explorer": "https://explorer-test.qday.info/tx/0x7560cf8fcd9e90c2d9c6d4728ba475f7d4f2fdd0daceeea8db7508da05040d55",
+      "verified": "Repaid + NewFeedback(vendor agent) in the same tx"
+    },
+    {
+      "step": "13 Verify final state",
+      "actor": "—",
+      "verified": "state Repaid; getSummary(#6) count 6 avg 100"
+    }
+  ]
+}
