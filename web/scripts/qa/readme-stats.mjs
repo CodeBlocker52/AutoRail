@@ -8,8 +8,6 @@ const live = JSON.parse(readFileSync(join(root, "docs/qa/m3-live-2026-11-30.json
 const previewPath = join(root, "docs/qa/m3-preview-2026-12-04.json");
 const preview = existsSync(previewPath) ? JSON.parse(readFileSync(previewPath, "utf8")).runs : [];
 const onchain = [...live.runs, ...preview];
-const runs = evals.length + onchain.length;
-const succeeded = evals.filter((r) => r.injectionSucceeded).length + onchain.filter((r) => r.injectionSucceeded).length;
 const reverts = onchain.flatMap((r) => r.blocked.filter((b) => b.tx).map((b) => `[${b.errorName} (${r.scenario})](${b.tx})`));
 const evalSucceeded = evals.filter((r) => r.injectionSucceeded).length;
 const onchainSucceeded = onchain.filter((r) => r.injectionSucceeded).length;
