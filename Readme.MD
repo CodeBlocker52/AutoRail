@@ -10,7 +10,6 @@ Built for the **QDay Aevum Builder Challenge #1** (DoraHacks). Live on **QDay Ae
 | **Demo video** | https://youtu.be/5uVATMsty6E |
 | **Live app** | https://autorail-qday.vercel.app |
 
-> **Testnet only.** tUSD8 has no monetary value and the contracts are unaudited.
 
 ---
 
