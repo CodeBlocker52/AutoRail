@@ -6,6 +6,7 @@ import { StatPill } from "@/components/ui/StatPill";
 import { Reveal } from "@/components/ui/Reveal";
 import { DEPLOYED } from "@/lib/config/contracts";
 import { ProofStrip } from "./ProofStrip";
+import { HeroVideo } from "./HeroVideo";
 
 const pills = [
   { value: "Up to 80%", label: "advance on confirmed invoices" },
@@ -16,7 +17,6 @@ const pills = [
     ? { value: "Chain 44005", label: "live on Aevum testnet" }
     : { value: "Chain 44005", label: "· Aevum testnet" },
 ];
-const builtWith = ["QDay Aevum", "tUSD8", "ERC-8004", "ERC-4626", "EIP-712", "EIP-3009"];
 
 export function Hero() {
   return (
@@ -55,7 +55,8 @@ export function Hero() {
             See how it works <ArrowDown className="h-4 w-4" aria-hidden />
           </a>
         </Reveal>
-        <Reveal delay={0.2} className="mt-12">
+        <HeroVideo />
+        <Reveal delay={0.2} className="mt-14 sm:mt-16">
           <Eyebrow className="justify-center">Built for the AI data supply chain</Eyebrow>
           <ul className="mx-auto mt-5 flex flex-col items-center gap-2.5 sm:grid sm:w-fit sm:grid-cols-2 sm:gap-3 xl:flex xl:flex-row xl:flex-nowrap">
             {pills.map((p) => (
@@ -64,19 +65,6 @@ export function Hero() {
               </li>
             ))}
           </ul>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-x-2 gap-y-2">
-            <span className="mr-2 font-mono text-[11.5px] uppercase tracking-eyebrow text-muted">
-              Built with
-            </span>
-            {builtWith.map((b) => (
-              <span
-                key={b}
-                className="rounded-md border border-line bg-surface/70 px-2.5 py-1 font-mono text-[12px] text-text"
-              >
-                {b}
-              </span>
-            ))}
-          </div>
           <ProofStrip />
         </Reveal>
       </div>
